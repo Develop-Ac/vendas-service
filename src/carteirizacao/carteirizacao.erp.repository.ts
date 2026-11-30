@@ -797,7 +797,8 @@ export class CarteirizacaoErpRepository {
         campos: ['PRO_CODIGO', { campo: 'grupo.GRP_DESCRICAO', como: 'GRUPO' }],
         incluir: ['subgrupo', 'grupo'],
         filtros: [{ campo: 'PRO_CODIGO', op: 'em', valor: limpos.slice(i, i + LOTE_EM) }],
-        limite: 20_000,
+        // teto do recurso `produtos` na erp-firebird-api é 5000; o lote traz no máximo LOTE_EM linhas
+        limite: LOTE_EM,
       });
       for (const p of r) {
         const grupo = String(p.GRUPO ?? '').trim();
