@@ -1,4 +1,4 @@
-import { blocoMeta, blocoMetaAuxiliar, blocoPeriodo, chavesProibidas, montarCarteira, montarOfertas, montarRetornar } from './painel-vendedor';
+import { blocoMeta, blocoMetaAuxiliar, blocoPeriodo, chavesDoPerfil, chavesProibidas, montarCarteira, montarOfertas, montarRetornar } from './painel-vendedor';
 import type { ProdutoOrcamento } from '../orcamento/orcamento.service';
 import { cliente } from '../../test/mocks/cliente-carteira';
 import { diaDaSemana, somarDias } from './supervisao.indicadores';
@@ -97,6 +97,7 @@ describe('painel do vendedor — retornar', () => {
     expect(r[0]).toMatchObject({ id: 'adi', fone: '65999990001', dias: 1 });
     expect(r[1].dias).toBe(1);
     expect(r[2]).toMatchObject({ id: null, sem_desfecho: { orcamento: 555, origem: 'CELTA', rep_nome: 'VENDEDOR' } });
+    expect(chavesDoPerfil(r)).toEqual([]);
   });
 });
 
@@ -157,5 +158,10 @@ describe('painel do vendedor — ofertas', () => {
   it('chavesProibidas acusa custo em qualquer nível e passa em objeto limpo', () => {
     expect(chavesProibidas({ a: { custo_bolsa: 1 } })).toEqual(['custo_bolsa']);
     expect(chavesProibidas({ a: [{ b: 1 }], c: null, preco: 2 })).toEqual([]);
+  });
+
+  it('chavesDoPerfil acusa campo do perfil em qualquer nível e só pelo nome exato', () => {
+    expect(chavesDoPerfil({ a: [{ rotulo: 'SO_COTA', x: { grupos: [] } }], whatsapp: 'SEM_RETORNO' })).toEqual(['rotulo', 'grupos', 'whatsapp']);
+    expect(chavesDoPerfil({ valor_fechado_total: 1, rotulo_meta: 'x', fone: '65' })).toEqual([]);
   });
 });

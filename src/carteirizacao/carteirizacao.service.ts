@@ -640,7 +640,7 @@ export class CarteirizacaoService {
    * Orçamentos da intranet (não enviados ao Celta) criados entre dois dias,
    * só de clientes do atacado — o mesmo universo do recorte do ERP.
    */
-  private async orcamentosIntranetAtacado(desdeYmd: string, ateYmd: string) {
+  async orcamentosIntranetAtacado(desdeYmd: string, ateYmd: string) {
     const [rows, base] = await Promise.all([
       this.overlay.orcamentosIntranetEmitidos(inicioDia(desdeYmd), fimDia(ateYmd)),
       this.getBase(),

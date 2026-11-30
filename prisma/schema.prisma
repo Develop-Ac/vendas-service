@@ -2304,6 +2304,35 @@ model ven_orcamento_substituido {
   @@index([substituto_id], map: "idx_ven_orc_substituido_substituto_id")
 }
 
+/// Perfil do cliente do atacado pelos desfechos dos orçamentos (só gestão de vendas). Uma linha por cliente,
+/// regravada inteira pela rotina diária a cada cálculo (janela de 90 dias, `janela_de` a `janela_ate`).
+/// rotulo = SO_COTA | NAO_RESPONDE | COMPRA_POUCO | null (menos de 5 negociações ou nenhum corte atingido).
+/// motivos: contagem por motivo das não ganhas (com SEM_APONTAMENTO); whatsapp: contagem por nível;
+/// nao_ganhas: orçamentos não ganhos com motivo e nível; grupos: situação por grupo de produto.
+model ven_cliente_perfil_orcamento {
+  id            String   @id @default(cuid())
+  empresa       Int      @default(3)
+  cli_codigo    Int
+  cli_nome      String?
+  rep_codigo    Int?
+  rep_nome      String?
+  janela_de     DateTime @db.Date
+  janela_ate    DateTime @db.Date
+  negociacoes   Int
+  ganhas        Int
+  valor_cotado  Decimal  @db.Decimal(15, 2)
+  valor_fechado Decimal  @db.Decimal(15, 2)
+  rotulo        String?
+  motivos       Json
+  whatsapp      Json
+  nao_ganhas    Json
+  grupos        Json
+  calculado_em  DateTime @db.Timestamptz(6)
+
+  @@unique([empresa, cli_codigo], map: "uq_ven_cli_perfil_orc_cli")
+  @@index([rotulo], map: "idx_ven_cli_perfil_orc_rotulo")
+}
+
 model ven_orcamento_item {
   id                 String        @id @default(cuid())
   orcamento_id       String

@@ -233,6 +233,41 @@ export class CarteirizacaoSqlServerRepository {
     return this.mssql.query<VendaAposCarteiraRow>(query);
   }
 
+  /**
+   * Venda do atacado (empresa 3, sem cancelada nem devolução) por cliente × produto × dia
+   * desde `desdeYmd` (YYYY-MM-DD ou YYYYMMDD) — a base do perfil do cliente: o que o
+   * cliente comprou depois do orçamento e os grupos que ele compra. Mesmo recorte de
+   * OrcamentoBiRepository.linhasNfAjuste.
+   */
+  async vendasClienteProdutoDia(
+    desdeYmd: string,
+  ): Promise<Array<{ cli_codigo: number; pro_codigo: number; dia: string; quantidade: number; liquido: number }>> {
+    if (!/^\d{4}-?\d{2}-?\d{2}$/.test(desdeYmd)) return [];
+    const rows = await this.mssql.query<any>(
+      `
+      SELECT v.CLI_CODIGO AS cli_codigo, v.PRO_CODIGO AS pro_codigo,
+             CONVERT(varchar(10), CAST(v.dt_emissao_convertida AS date), 23) AS dia,
+             SUM(v.QUANTIDADE) AS quantidade, SUM(v.liquido_produto) AS liquido
+      FROM dbo.vw_analise_vendas v
+      WHERE v.dt_emissao_convertida >= CAST(@desde AS date)
+        AND v.EMPRESA = 3
+        AND v.local_venda = 'ATACADO'
+        AND v.DT_CANCELAMENTO IS NULL
+        AND v.QUANTIDADE <> 0
+        AND v.OPF_CODIGO <> 2
+      GROUP BY v.CLI_CODIGO, v.PRO_CODIGO, CAST(v.dt_emissao_convertida AS date)
+      `,
+      { desde: desdeYmd },
+    );
+    return rows.map((r) => ({
+      cli_codigo: Number(r.cli_codigo),
+      pro_codigo: Number(r.pro_codigo),
+      dia: String(r.dia),
+      quantidade: Number(r.quantidade ?? 0),
+      liquido: Number(r.liquido ?? 0),
+    }));
+  }
+
   /** Faturamento mensal de um cliente nos últimos N meses (evolução + dias com compra). */
   async serieMensalCliente(
     cliCodigo: number,

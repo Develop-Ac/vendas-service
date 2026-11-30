@@ -217,10 +217,17 @@ export function montarOfertas(tabela2: ProdutoOrcamento[], tabela5: ProdutoOrcam
 }
 
 const PROIBIDA = /custo|markup|margem|lucr/i;
+/** Campos do perfil do cliente pelos orçamentos (`gestao/perfil-clientes`), que só a gestão vê. */
+const DO_PERFIL = /^(rotulo|taxa_fechamento_pct|valor_fechado|valor_fechado_pct|nao_ganhas|grupos|whatsapp)$/;
+
+function chavesQue(re: RegExp, obj: unknown): string[] {
+  if (obj == null || typeof obj !== 'object') return [];
+  if (Array.isArray(obj)) return obj.flatMap((v) => chavesQue(re, v));
+  return Object.entries(obj).flatMap(([k, v]) => [...(re.test(k) ? [k] : []), ...chavesQue(re, v)]);
+}
 
 /** Chaves (em qualquer nível) que expõem custo, markup, margem ou lucro: a resposta do vendedor não pode ter nenhuma. */
-export function chavesProibidas(obj: unknown): string[] {
-  if (obj == null || typeof obj !== 'object') return [];
-  if (Array.isArray(obj)) return obj.flatMap(chavesProibidas);
-  return Object.entries(obj).flatMap(([k, v]) => [...(PROIBIDA.test(k) ? [k] : []), ...chavesProibidas(v)]);
-}
+export const chavesProibidas = (obj: unknown): string[] => chavesQue(PROIBIDA, obj);
+
+/** Chaves (em qualquer nível) do perfil do cliente: a resposta do vendedor não pode ter nenhuma. */
+export const chavesDoPerfil = (obj: unknown): string[] => chavesQue(DO_PERFIL, obj);

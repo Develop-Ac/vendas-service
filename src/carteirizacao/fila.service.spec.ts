@@ -5,6 +5,7 @@ import { RetornoVendaPerdidaService } from './retorno-venda-perdida.service';
 import { CarteirizacaoService, ClienteCarteira } from './carteirizacao.service';
 import { CarteirizacaoPrismaRepository } from './carteirizacao.prisma.repository';
 import { cliente } from '../../test/mocks/cliente-carteira';
+import { chavesDoPerfil } from './painel-vendedor';
 
 const DIA_MS = 86_400_000;
 
@@ -22,6 +23,7 @@ describe('FilaService', () => {
 
   const repo = {
     tarefasEmAndamento: jest.fn(async () => tarefasEmAndamento),
+    apontamentosSemResposta: jest.fn(async (_desde: Date): Promise<any[]> => []),
     ultimaMensagemEnviadaPorCliente: jest.fn(async () => msgEnviadaPorCliente),
     mensagensEnviadasAosClientes: jest.fn(async (_clis: number[], _desde: Date) => mensagensAosClientes),
     tarefasConcluidasDesde: jest.fn(async () => []),
@@ -43,6 +45,10 @@ describe('FilaService', () => {
     orcamentosComDesfecho: jest.fn(async () => new Set()),
     resumoMotivosDesde: jest.fn(async () => []),
     upsertDesfecho: jest.fn(async (p: any) => p),
+    // intranet nº 5: enviado 27/11 22h Cuiabá; nº 6: 28/11 10h Cuiabá; nº 7: nunca enviado
+    enviadoEmIntranet: jest.fn(async (n: number) =>
+      ({ 5: new Date('2026-11-28T02:00:00.000Z'), 6: new Date('2026-11-28T14:00:00.000Z') } as Record<number, Date>)[n] ?? null,
+    ),
     usuarioVendas: jest.fn(async () => usuario),
     obterTarefa: jest.fn(async (id: string) => tarefasEmAndamento.find((t) => t.id === id) ?? null),
     delegarTarefa: jest.fn(async (id: string, data: any) => {
@@ -363,6 +369,35 @@ describe('FilaService', () => {
     expect(concluidas).toHaveLength(0);
   });
 
+  it('"Sem resposta" vem em `sem_resposta` (só do vendedor; sem rep cai no da carteira) sem gravar tarefa', async () => {
+    jest.useFakeTimers({ now: new Date('2026-11-30T15:00:00Z'), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    try {
+      clientes = [cliente({ cli_codigo: 1, rep_codigo: 10, fone: '65' }), cliente({ cli_codigo: 2, rep_codigo: 20 })];
+      const ap = (o: any) => ({ origem: 'CELTA', numero: o.orcamento, intranet_id: null, total: 100, cli_nome: null, rep_nome: null,
+        apontado_em: new Date('2026-11-23T12:00:00Z'), ...o });
+      (repo as any).apontamentosSemResposta.mockResolvedValueOnce([
+        ap({ orcamento: 501, cli_codigo: 1, rep_codigo: null }),
+        ap({ orcamento: 502, cli_codigo: 2, rep_codigo: 20 }),
+      ]);
+      const r = await service.listar({ rep_codigo: 10 });
+      expect(r.sem_resposta).toEqual([expect.objectContaining({ orcamento: 501, cli_codigo: 1, rep_codigo: 10, fone: '65' })]);
+      expect(chavesDoPerfil(r)).toEqual([]);
+      expect((repo as any).apontamentosSemResposta).toHaveBeenCalledWith(new Date('2026-11-07T15:00:00Z'));
+      expect(repo.criarTarefas).not.toHaveBeenCalled();
+      expect(criadas).toHaveLength(0);
+      expect(concluidas).toHaveLength(0);
+      expect(escaladas).toHaveLength(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('erro no "Sem resposta" não derruba a fila', async () => {
+    (repo as any).apontamentosSemResposta.mockRejectedValueOnce(new Error('falhou'));
+    const r = await service.listar({});
+    expect(r.sem_resposta).toEqual([]);
+  });
+
   it('erro nos retornos (tabela ausente) não derruba a fila', async () => {
     retornos.listar.mockRejectedValueOnce(new Error('relation "ven_venda_perdida_retorno" does not exist'));
     const r = await service.listar({});
@@ -431,5 +466,32 @@ describe('FilaService', () => {
     ).rejects.toThrow(/Motivo inválido/);
     const ok = await service.registrarDesfecho(123, { motivo: 'PRECO', cli_codigo: 1 } as any);
     expect(ok).toMatchObject({ ok: true, orcamento: 123 });
+  });
+
+  describe('desfecho SEM_RESPOSTA: 3 dias da emissão', () => {
+    // 30/11 às 21h em Cuiabá (01h UTC de 01/12): "hoje" é 30/11
+    beforeEach(() => jest.useFakeTimers().setSystemTime(new Date('2026-12-01T01:00:00Z')));
+    afterEach(() => jest.useRealTimers());
+    const dto = (emissao?: string) => ({ motivo: 'SEM_RESPOSTA', cli_codigo: 1, emissao }) as any;
+
+    it('sem emissão recusa', async () => {
+      await expect(service.registrarDesfecho(123, dto())).rejects.toThrow(/informe a emissão/);
+    });
+
+    it('emissão de ontem recusa', async () => {
+      await expect(service.registrarDesfecho(123, dto('2026-11-29T00:00:00.000Z'))).rejects.toThrow(/libera em 02\/12/);
+    });
+
+    it('3 dias grava (Celta pelo dia da emissão; intranet pelo envio em Cuiabá)', async () => {
+      await expect(service.registrarDesfecho(123, dto('2026-11-27T00:00:00.000Z'))).resolves.toMatchObject({ motivo: 'SEM_RESPOSTA' });
+      // enviado 27/11 às 22h em Cuiabá = 28/11 02h UTC: conta de 27/11
+      await expect(service.registrarDesfecho(-5, dto('2026-11-20T00:00:00.000Z'))).resolves.toMatchObject({ motivo: 'SEM_RESPOSTA' });
+      // enviado 28/11 às 10h em Cuiabá: ainda não, mesmo com emissão antiga
+      await expect(service.registrarDesfecho(-6, dto('2026-11-20T00:00:00.000Z'))).rejects.toThrow(/libera em 01\/12/);
+    });
+
+    it('intranet nunca enviada recusa', async () => {
+      await expect(service.registrarDesfecho(-7, dto('2026-11-20T00:00:00.000Z'))).rejects.toThrow(/orçamento enviado/);
+    });
   });
 });

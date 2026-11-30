@@ -7,6 +7,7 @@ import { OrcamentoErpRepository, ProdutoErp, ClienteErp, PromocaoItem, hojeYmd, 
 import { OrcamentoBiRepository, mesComissional, mesesAnteriores } from './orcamento.bi.repository';
 import { periodoComissional } from '../carteirizacao/supervisao.indicadores';
 import { ehGestaoVendas } from '../carteirizacao/papel';
+import { cfgSemResposta, msgSemResposta, podeSemResposta } from '../carteirizacao/sem-resposta';
 import { celulasDoOrcamento, comissaoComOrcamento } from './comissao';
 import { erroUnificar, montarUnificado } from './unificar';
 import { OrcamentoPrismaRepository, GiroItem, FiltroListaOrcamento, MarcaSubstituido } from './orcamento.prisma.repository';
@@ -2858,6 +2859,16 @@ export class OrcamentoService {
     if (dto.resultado === 'PERDIDO' && dto.motivo === 'CLIENTE_ADIOU' && !dto.retorno_em) {
       throw new BadRequestException('Cliente adiou: informe a data de retorno ao cliente.');
     }
+    // "Sem resposta" só depois do prazo contado do envio (dia de Cuiabá); orçamento nunca
+    // enviado (RASCUNHO) não tem como estar sem resposta.
+    if (dto.resultado === 'PERDIDO' && dto.motivo === 'SEM_RESPOSTA') {
+      const { prazoDias } = cfgSemResposta();
+      if (!o.enviado_em) throw new BadRequestException('Sem resposta só vale para orçamento enviado ao cliente.');
+      const base = diaCuiaba(new Date(o.enviado_em));
+      if (!podeSemResposta(base, diaCuiaba(new Date()), prazoDias)) {
+        throw new BadRequestException(msgSemResposta(base, prazoDias, 'envio'));
+      }
+    }
     if (dto.retorno_em) {
       if (dto.resultado !== 'PERDIDO' || dto.motivo !== 'CLIENTE_ADIOU') {
         throw new BadRequestException('Data de retorno só vale para perda com motivo "Cliente adiou".');
@@ -2941,7 +2952,8 @@ export class OrcamentoService {
       retorno_em: dto.retorno_em ? new Date(`${dto.retorno_em}T00:00:00Z`) : null,
       // Perdido/reagendado sobre um ADIADO guarda o desfecho_em de quando o motivo foi apontado
       // (o CRM o lê como motivo_em): fazer o retorno combinado não vira apontamento fora do prazo.
-      desfecho_em: (o.status === 'ADIADO' && dto.resultado === 'PERDIDO' && o.desfecho_em) || new Date(),
+      // Sem resposta é a exceção: a data é a do contato sem retorno, que conta o prazo da sugestão de contato.
+      desfecho_em: (o.status === 'ADIADO' && dto.resultado === 'PERDIDO' && dto.motivo !== 'SEM_RESPOSTA' && o.desfecho_em) || new Date(),
       desfecho_motivo: dto.resultado === 'PERDIDO' ? dto.motivo : null,
       desfecho_ref: dto.referencia ?? null,
       // a devolução da gerência se resolve com o desfecho; reaberto, o orçamento não a mostra de novo

@@ -53,7 +53,7 @@ describe('GestaoHojeService.hoje', () => {
   };
   const gestao = {
     validarPeriodo: jest.fn(() => ({ ano: 2026, mes: 11, hoje: '2026-11-25', padrao: { inicio: '2026-10-26', fim: '2026-11-25' } })),
-    motivosPerda: jest.fn(async (mes: string) => ({
+    placarMotivos: jest.fn(async (mes: string) => ({
       mes, quantidade: 3, valor: 5_000, motivos: [{ motivo: 'PRECO', pct: 60 }], orcamentos: [{ custo: 1 }],
     })),
   };

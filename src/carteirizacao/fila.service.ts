@@ -16,6 +16,9 @@ import {
   EncerrarCoberturaDto,
 } from './dto/carteirizacao.dto';
 import { ehGestaoVendas } from './papel';
+import { cfgSemResposta, msgSemResposta, podeSemResposta, sugestoes, SugestaoSemResposta } from './sem-resposta';
+import { hojeYmd } from './supervisao.indicadores';
+import { diaCuiaba } from './carteirizacao.erp.repository';
 import { analyticsAtacadoGet } from '../common/analytics/analytics-atacado';
 
 /**
@@ -88,6 +91,7 @@ export const MOTIVOS_DESFECHO = [
   'SEM_ESTOQUE',
   'CLIENTE_ADIOU',
   'CREDITO_BLOQUEADO',
+  'SEM_RESPOSTA',
 ] as const;
 export type MotivoDesfecho = (typeof MOTIVOS_DESFECHO)[number];
 
@@ -459,7 +463,24 @@ export class FilaService {
         this.logger.warn(`Fila: retornos de venda perdida indisponíveis: ${e?.message ?? e}`);
         return [];
       }),
+      // "Sem resposta" 7 dias depois: calculado aqui, sem tarefa (fora do prêmio e da escalada).
+      sem_resposta: await this.semResposta(params, mapa).catch((e) => {
+        this.logger.warn(`Fila: sugestões de "Sem resposta" indisponíveis: ${e?.message ?? e}`);
+        return [] as SugestaoSemResposta[];
+      }),
     };
+  }
+
+  private async semResposta(params: { rep_codigo?: number }, mapa: Map<number, ClienteCarteira>) {
+    const cfg = cfgSemResposta();
+    const agora = new Date();
+    const desde = new Date(agora.getTime() - (cfg.sugestaoDias + cfg.sugestaoValidadeDias + 1) * 86_400_000);
+    const [apontamentos, msg] = await Promise.all([
+      this.repo.apontamentosSemResposta(desde),
+      this.repo.ultimaMensagemEnviadaPorCliente(),
+    ]);
+    const todas = sugestoes(apontamentos, mapa, msg, agora, cfg);
+    return params.rep_codigo == null ? todas : todas.filter((s) => s.rep_codigo === params.rep_codigo);
   }
 
   private enriquecer(t: Tarefa, cli: ClienteCarteira | undefined) {
@@ -616,6 +637,27 @@ export class FilaService {
     }
     if (dto.cli_codigo == null) {
       throw new BadRequestException('cli_codigo é obrigatório.');
+    }
+    // "Sem resposta" só depois do prazo: Celta conta da emissão (não tem data de envio; manda o
+    // dia do calendário, meia-noite UTC); intranet (nº negativo) conta do envio, a mesma regra do
+    // editor, e orçamento nunca enviado não tem como estar sem resposta.
+    if (dto.motivo === 'SEM_RESPOSTA') {
+      const { prazoDias } = cfgSemResposta();
+      let base: string;
+      if (orcamento < 0) {
+        const enviado = await this.repo.enviadoEmIntranet(-orcamento);
+        if (!enviado) throw new BadRequestException('Sem resposta só vale para orçamento enviado ao cliente.');
+        base = diaCuiaba(enviado);
+      } else {
+        const instante = dto.emissao ? new Date(dto.emissao) : null;
+        if (!instante || isNaN(instante.getTime())) {
+          throw new BadRequestException('Sem resposta: informe a emissão do orçamento.');
+        }
+        base = instante.toISOString().slice(0, 10);
+      }
+      if (!podeSemResposta(base, hojeYmd(), prazoDias)) {
+        throw new BadRequestException(msgSemResposta(base, prazoDias, orcamento < 0 ? 'envio' : 'emissão'));
+      }
     }
     const salvo = await this.repo.upsertDesfecho({
       orcamento,

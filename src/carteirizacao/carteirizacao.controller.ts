@@ -27,6 +27,7 @@ import { PainelVendedorService } from './painel-vendedor.service';
 import { GestaoHojeService } from './gestao-hoje.service';
 import { GestaoEmpresaService } from './gestao-empresa.service';
 import { SubstituicaoService } from './substituicao.service';
+import { PerfilClienteService } from './perfil-cliente.service';
 import {
   AvisarVendedorDto,
   ConfigVendedorDto,
@@ -66,6 +67,7 @@ export class CarteirizacaoController {
     private readonly gestaoHoje: GestaoHojeService,
     private readonly gerenciaEmpresa: GestaoEmpresaService,
     private readonly substituicao: SubstituicaoService,
+    private readonly perfilCliente: PerfilClienteService,
   ) {}
 
   @Get('clientes')
@@ -336,11 +338,39 @@ export class CarteirizacaoController {
     return this.painelVendedor.painelDoUsuario(usuario);
   }
 
-  /** Motivos de perda dos orçamentos emitidos no mês calendário `mes` (AAAA-MM), para a aba Canal. */
+  /**
+   * Motivos de perda dos orçamentos emitidos no mês calendário `mes` (AAAA-MM), para a aba
+   * Canal, com as duas conversões e o nível do WhatsApp. Só gestão de vendas pelo x-user-id.
+   */
   @Get('gestao/motivos-perda')
   @UseGuards(SoPeloProxy)
-  gestaoMotivosPerda(@Query('mes') mes?: string) {
-    return this.gestao.motivosPerda(mes);
+  gestaoMotivosPerda(@Query('mes') mes?: string, @Headers('x-user-id') usuario?: string) {
+    return this.gestao.motivosPerda(mes, usuario);
+  }
+
+  /** Perfil do cliente pelos orçamentos (último cálculo guardado), para a aba Carteira. Só gestão (x-user-id). */
+  @Get('gestao/perfil-clientes')
+  @UseGuards(SoPeloProxy)
+  gestaoPerfilClientes(@Headers('x-user-id') usuario?: string) {
+    return this.perfilCliente.listar(usuario);
+  }
+
+  @Get('gestao/perfil-clientes/:cli')
+  @UseGuards(SoPeloProxy)
+  gestaoPerfilCliente(@Param('cli', ParseIntPipe) cli: number, @Headers('x-user-id') usuario?: string) {
+    return this.perfilCliente.detalhe(usuario, cli);
+  }
+
+  /** Recalcula o perfil (a mesma conta da rotina diária); `gravar=0` só devolve o resumo, sem gravar. Só gestão. */
+  @Post('gestao/perfil-clientes/recalcular')
+  @UseGuards(SoPeloProxy)
+  gestaoPerfilRecalcular(
+    @Query('de') de?: string,
+    @Query('ate') ate?: string,
+    @Query('gravar') gravar?: string,
+    @Headers('x-user-id') usuario?: string,
+  ) {
+    return this.perfilCliente.recalcular(usuario, { de, ate, gravar: gravar == null || gravar === '' ? undefined : toBool(gravar) });
   }
 
   /** Sem ano/mês: lista dos meses fechados. Com ano/mês: a foto do mês (sem `gerencia` para quem não é gerência). */

@@ -232,6 +232,7 @@ export const MOTIVOS_PERDA = [
   'SEM_ESTOQUE',
   'CLIENTE_ADIOU',
   'CREDITO_BLOQUEADO',
+  'SEM_RESPOSTA',
 ] as const;
 
 export class DesfechoOrcamentoDto extends AcaoOrcamentoDto {

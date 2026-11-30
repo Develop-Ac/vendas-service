@@ -117,7 +117,8 @@ export class PainelVendedorService {
 
   /**
    * Contatos de hoje: tarefas da fila em andamento (ABERTA/ESCALADA) e os grupos
-   * "Produto chegou" (tipo PRODUTO_CHEGOU), campo a campo.
+   * "Produto chegou" (tipo PRODUTO_CHEGOU) e as sugestões "Sem resposta" (tipo
+   * SEM_RESPOSTA, com o orçamento), campo a campo.
    */
   private async contatos(rep: number, snapshot: ClienteCarteira[]) {
     const f = await this.fila.listar({ rep_codigo: rep }, snapshot);
@@ -142,7 +143,18 @@ export class PainelVendedorService {
       motivo_geracao: null,
       produtos: g.produtos.map((p) => ({ id: p.id, pro_codigo: p.pro_codigo, descricao: p.descricao, quantidade_pedida: p.quantidade_pedida })),
     }));
-    return [...tarefas, ...chegou];
+    const semResposta = f.sem_resposta.map((s) => ({
+      id: null,
+      tipo: 'SEM_RESPOSTA' as const,
+      status: 'ABERTA',
+      cli_codigo: s.cli_codigo,
+      cli_nome: s.cli_nome,
+      fone: s.fone,
+      curva: null,
+      motivo_geracao: null,
+      orcamento: { orcamento: s.orcamento, origem: s.origem, numero: s.numero, intranet_id: s.intranet_id, total: s.total, apontado_em: s.apontado_em },
+    }));
+    return [...tarefas, ...chegou, ...semResposta];
   }
 
   /**

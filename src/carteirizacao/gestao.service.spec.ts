@@ -5,7 +5,7 @@ import { CarteirizacaoSqlServerRepository } from './carteirizacao.sqlserver.repo
 import { somarDias } from './supervisao.indicadores';
 import { SupervisaoService } from './supervisao.service';
 import { OrcamentoService } from '../orcamento/orcamento.service';
-import { REP_DISPONIVEL } from './carteirizacao.service';
+import { CarteirizacaoService, REP_DISPONIVEL } from './carteirizacao.service';
 import { analyticsAtacadoGet } from '../common/analytics/analytics-atacado';
 
 jest.mock('../common/analytics/analytics-atacado', () => ({ analyticsAtacadoGet: jest.fn(async () => null) }));
@@ -89,6 +89,7 @@ describe('GestaoService.visaoGeral', () => {
     repo as unknown as CarteirizacaoPrismaRepository,
     supervisao as unknown as SupervisaoService,
     orcamento as unknown as OrcamentoService,
+    {} as CarteirizacaoService,
   );
 
   beforeEach(() => {
@@ -287,6 +288,7 @@ describe('GestaoService.equipe', () => {
     repo as unknown as CarteirizacaoPrismaRepository,
     supervisao as unknown as SupervisaoService,
     orcamento as unknown as OrcamentoService,
+    {} as CarteirizacaoService,
   );
 
   beforeEach(() => {
@@ -445,6 +447,7 @@ describe('GestaoService.fechamento', () => {
     repo as unknown as CarteirizacaoPrismaRepository,
     {} as SupervisaoService,
     {} as OrcamentoService,
+    {} as CarteirizacaoService,
   );
   let faturado: number;
 
@@ -513,6 +516,7 @@ describe('GestaoService: mês fechado lido da foto', () => {
     repo as unknown as CarteirizacaoPrismaRepository,
     supervisao as unknown as SupervisaoService,
     {} as OrcamentoService,
+    {} as CarteirizacaoService,
   );
 
   beforeEach(() => jest.useFakeTimers({ now: new Date(`${HOJE}T15:00:00Z`), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'queueMicrotask'] }));
@@ -548,5 +552,71 @@ describe('GestaoService: mês fechado lido da foto', () => {
       retornos: { vendedores: [{ rep_codigo: 1, geradas: 1, contatadas_no_prazo: 1 }], total: { geradas: 1 } },
     });
     expect('retornos' in foto.equipe).toBe(false);
+  });
+});
+
+describe('GestaoService.motivosPerda', () => {
+  const orcamentos = () => [
+    { numero: 5, origem: 'INTRANET' as const, cli_codigo: 10, cli_nome: 'C10', rep_codigo: 1, rep_nome: 'A', total: 100, motivo: 'SEM_RESPOSTA', emitido_em: new Date('2026-10-05T14:00:00Z') },
+    { numero: 900, origem: 'CELTA' as const, cli_codigo: 20, cli_nome: 'C20', rep_codigo: 1, rep_nome: 'A', total: 300, motivo: 'PRECO', emitido_em: new Date('2026-10-07T04:00:00Z') },
+  ];
+  const repo = {
+    usuarioVendas: jest.fn(async (id?: string) =>
+      id === 'vend' ? { id, setor: 'VENDAS', vendas_hub_inicial: 'VENDEDOR_ATACADO', vendas_rep_codigo: 1 } : id ? { id, setor: 'VENDAS', vendas_hub_inicial: 'SUPERVISAO_ATACADO' } : null,
+    ),
+    motivosPerdaEmitidos: jest.fn(async () => orcamentos()),
+    mensagensWhatsappDesde: jest.fn(async () =>
+      new Map([
+        [10, [{ direcao: 'ENVIADA' as const, timestamp: new Date('2026-10-06T12:00:00Z') }]],
+        [20, [{ direcao: 'RECEBIDA' as const, timestamp: new Date('2026-10-08T12:00:00Z') }]],
+      ]),
+    ),
+  };
+  const carteirizacao = {
+    orcamentosComFechamento: jest.fn(async () => [
+      { orcamento: -5, fechou: false },
+      { orcamento: 900, fechou: false },
+      { orcamento: 901, fechou: true },
+      { orcamento: 902, fechou: false },
+    ]),
+  };
+  const service = new GestaoService(
+    {} as CarteirizacaoSqlServerRepository,
+    repo as unknown as CarteirizacaoPrismaRepository,
+    {} as SupervisaoService,
+    {} as OrcamentoService,
+    carteirizacao as unknown as CarteirizacaoService,
+  );
+
+  beforeEach(() => jest.useFakeTimers({ now: new Date(`${HOJE}T15:00:00Z`), doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'setInterval', 'queueMicrotask'] }));
+  afterEach(() => jest.useRealTimers());
+
+  it('vendedor e usuário sem identificação levam 403', async () => {
+    await expect(service.motivosPerda('2026-10', 'vend')).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.motivosPerda('2026-10', undefined)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(repo.motivosPerdaEmitidos).not.toHaveBeenCalled();
+  });
+
+  it('gestão recebe as duas conversões e o WhatsApp de cada orçamento', async () => {
+    const r = await service.motivosPerda('2026-10', 'sup');
+    expect(carteirizacao.orcamentosComFechamento).toHaveBeenLastCalledWith('2026-10-01', '2026-10-31', 3);
+    expect(r.conversao).toEqual({ negociacoes: 4, fechadas: 1, com_motivo: 1, sem_resposta: 1, sem_apontamento: 1, decididos_pct: 50, total_pct: 25 });
+    expect(Object.fromEntries(r.orcamentos.map((o) => [o.numero, o.whatsapp]))).toEqual({ 5: 'SEM_RETORNO', 900: 'ULTIMA_DO_CLIENTE' });
+    expect(repo.mensagensWhatsappDesde).toHaveBeenLastCalledWith(new Date('2026-10-05T14:00:00Z'), [20, 10]);
+    expect(r.quantidade).toBe(2);
+  });
+
+  it('mês corrente: só orçamentos com a carência vencida', async () => {
+    await service.motivosPerda('2026-11', 'sup');
+    // hoje 06/11 − 3 dias de carência
+    expect(carteirizacao.orcamentosComFechamento).toHaveBeenLastCalledWith('2026-11-01', '2026-11-03', 3);
+  });
+
+  it('ERP fora: conversao null e o quadro continua', async () => {
+    carteirizacao.orcamentosComFechamento.mockRejectedValueOnce(new Error('erp fora'));
+    const r = await service.motivosPerda('2026-10', 'sup');
+    expect(r.conversao).toBeNull();
+    expect(r.orcamentos).toHaveLength(2);
+    expect(r.motivos.map((m) => m.motivo)).toEqual(['PRECO', 'SEM_RESPOSTA']);
   });
 });

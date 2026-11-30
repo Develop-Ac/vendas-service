@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import type { ApontamentoSemResposta } from './sem-resposta';
+import { inicioDia } from './supervisao.indicadores';
 
 export interface RegistrarHistoricoInput {
   cli_codigo: number;
@@ -216,6 +218,8 @@ export class CarteirizacaoPrismaRepository {
    * (`ven_orcamento_desfecho`; nº negativo = orçamento da intranet). Motivo da fila sobre
    * orçamento da intranet que depois fechou ou ganhou motivo pelo editor não entra: vale o
    * do próprio orçamento. `criado` são instantes; `emissao`, datas (coluna DATE).
+   * `emitido_em`: instante do orçamento (editor: `created_at`; fila: início do dia da
+   * `emissao` em Cuiabá).
    */
   async motivosPerdaEmitidos(criado: { de: Date; ate: Date }, emissao: { de: Date; ate: Date }) {
     // Substituído não é perda: some do quadro pelas duas origens.
@@ -223,14 +227,14 @@ export class CarteirizacaoPrismaRepository {
     const [editor, fila] = await Promise.all([
       this.prisma.ven_orcamento.findMany({
         where: { desfecho_motivo: { not: null }, status: { not: 'SUBSTITUIDO' }, created_at: { gte: criado.de, lt: criado.ate } },
-        select: { numero: true, cli_codigo: true, cli_nome: true, rep_codigo: true, rep_nome: true, total: true, desfecho_motivo: true },
+        select: { numero: true, cli_codigo: true, cli_nome: true, rep_codigo: true, rep_nome: true, total: true, desfecho_motivo: true, created_at: true },
       }),
       this.prisma.ven_orcamento_desfecho.findMany({
         where: {
           emissao: { gte: emissao.de, lt: emissao.ate },
           descartado_em: null,
         },
-        select: { orcamento: true, cli_codigo: true, cli_nome: true, rep_codigo: true, rep_nome: true, total: true, motivo: true },
+        select: { orcamento: true, cli_codigo: true, cli_nome: true, rep_codigo: true, rep_nome: true, total: true, motivo: true, emissao: true },
       }).then((r) => r.filter((f) => !substituidos.has(f.orcamento))),
     ]);
     const daIntranet = fila.filter((f) => f.orcamento < 0).map((f) => -f.orcamento);
@@ -242,14 +246,80 @@ export class CarteirizacaoPrismaRepository {
       : [];
     const fora = new Set(resolvidos.map((r) => -r.numero));
     return [
-      ...editor.map(({ desfecho_motivo, total, ...o }) => ({ ...o, origem: 'INTRANET' as const, total: Number(total), motivo: desfecho_motivo! })),
+      ...editor.map(({ desfecho_motivo, total, created_at, ...o }) => ({
+        ...o,
+        origem: 'INTRANET' as const,
+        total: Number(total),
+        motivo: desfecho_motivo!,
+        emitido_em: created_at,
+      })),
       ...fila
         .filter((f) => !fora.has(f.orcamento))
-        .map(({ orcamento, total, ...f }) => ({
+        .map(({ orcamento, total, emissao: dia, ...f }) => ({
           ...f,
           numero: Math.abs(orcamento),
           origem: orcamento < 0 ? ('INTRANET' as const) : ('CELTA' as const),
           total: Number(total),
+          // `emissao` nunca é nula aqui: o filtro do mês exige a data.
+          emitido_em: inicioDia(dia!.toISOString().slice(0, 10)),
+        })),
+    ];
+  }
+
+  /** Quando o orçamento da intranet nº `numero` foi enviado ao cliente (null = nunca enviado ou não existe). */
+  async enviadoEmIntranet(numero: number): Promise<Date | null> {
+    const o = await this.prisma.ven_orcamento.findFirst({ where: { numero }, select: { enviado_em: true } });
+    return o?.enviado_em ?? null;
+  }
+
+  /**
+   * Orçamentos apontados como "Sem resposta" desde `desde`, das duas origens: o editor
+   * (`ven_orcamento.desfecho_motivo/desfecho_em`) e a fila (`ven_orcamento_desfecho`,
+   * `updated_at`, sem `descartado_em`). Substituído e cancelado não entram; orçamento da
+   * intranet marcado pela fila que depois fechou ou ganhou motivo no editor vale pelo editor.
+   */
+  async apontamentosSemResposta(desde: Date): Promise<ApontamentoSemResposta[]> {
+    const substituidos = await this.chavesSubstituidas();
+    const [editor, fila] = await Promise.all([
+      this.prisma.ven_orcamento.findMany({
+        where: { desfecho_motivo: 'SEM_RESPOSTA', status: { notIn: ['SUBSTITUIDO', 'CANCELADO'] }, desfecho_em: { gte: desde } },
+        select: { id: true, numero: true, cli_codigo: true, cli_nome: true, rep_codigo: true, rep_nome: true, total: true, desfecho_em: true },
+      }),
+      this.prisma.ven_orcamento_desfecho.findMany({
+        where: { motivo: 'SEM_RESPOSTA', descartado_em: null, updated_at: { gte: desde } },
+        select: { orcamento: true, cli_codigo: true, cli_nome: true, rep_codigo: true, rep_nome: true, total: true, updated_at: true },
+      }).then((r) => r.filter((f) => !substituidos.has(f.orcamento))),
+    ]);
+    const daIntranet = fila.filter((f) => f.orcamento < 0).map((f) => -f.orcamento);
+    const intranet = daIntranet.length
+      ? await this.prisma.ven_orcamento.findMany({
+          where: { numero: { in: daIntranet } },
+          select: { id: true, numero: true, status: true, desfecho_motivo: true },
+        })
+      : [];
+    const porNumero = new Map(intranet.map((o) => [o.numero, o]));
+    const resolvido = (o?: { status: string; desfecho_motivo: string | null }) =>
+      !!o && (o.desfecho_motivo != null || ['FECHADO', 'SUBSTITUIDO', 'CANCELADO'].includes(o.status));
+    return [
+      ...editor.map(({ id, numero, desfecho_em, total, ...o }) => ({
+        ...o,
+        orcamento: -numero,
+        origem: 'INTRANET' as const,
+        numero,
+        intranet_id: id,
+        total: Number(total),
+        apontado_em: desfecho_em!,
+      })),
+      ...fila
+        .filter((f) => f.orcamento > 0 || !resolvido(porNumero.get(-f.orcamento)))
+        .map(({ orcamento, updated_at, total, ...f }) => ({
+          ...f,
+          orcamento,
+          origem: orcamento < 0 ? ('INTRANET' as const) : ('CELTA' as const),
+          numero: Math.abs(orcamento),
+          intranet_id: orcamento < 0 ? (porNumero.get(-orcamento)?.id ?? null) : null,
+          total: Number(total),
+          apontado_em: updated_at,
         })),
     ];
   }
@@ -851,6 +921,32 @@ export class CarteirizacaoPrismaRepository {
   }
 
   /**
+   * Mensagens de WhatsApp (as duas direções) desde um corte, por cliente — base do
+   * nível da conversa depois do orçamento (`nivelWhatsapp`). `clis` recorta os
+   * clientes; tabela fora do ar devolve mapa vazio.
+   */
+  async mensagensWhatsappDesde(
+    desde: Date,
+    clis?: number[],
+  ): Promise<Map<number, Array<{ direcao: 'ENVIADA' | 'RECEBIDA'; timestamp: Date }>>> {
+    try {
+      const rows = await this.prisma.ven_wa_mensagem.findMany({
+        where: { cli_codigo: clis ? { in: clis } : { not: null }, timestamp: { gte: desde } },
+        select: { cli_codigo: true, direcao: true, timestamp: true },
+      });
+      const mapa = new Map<number, Array<{ direcao: 'ENVIADA' | 'RECEBIDA'; timestamp: Date }>>();
+      for (const r of rows) {
+        if (r.cli_codigo == null) continue;
+        const l = mapa.get(r.cli_codigo) ?? mapa.set(r.cli_codigo, []).get(r.cli_codigo)!;
+        l.push({ direcao: r.direcao as 'ENVIADA' | 'RECEBIDA', timestamp: r.timestamp });
+      }
+      return mapa;
+    } catch {
+      return new Map();
+    }
+  }
+
+  /**
    * Mensagens ENVIADAS a estes clientes desde um corte, com o vendedor que
    * enviou. Serve para achar o contato do próprio dono da tarefa: a mensagem de
    * outro vendedor ao mesmo cliente não vale para ele.
@@ -959,6 +1055,71 @@ export class CarteirizacaoPrismaRepository {
     return this.prisma.ven_orcamento_desfecho.updateMany({
       where: { orcamento: { in: chaves }, descartado_em: null },
       data: { descartado_em: new Date() },
+    });
+  }
+
+  // ============================================ perfil do cliente pelos orçamentos
+  /** Itens dos orçamentos da intranet (por `ven_orcamento.id`), para o perfil do cliente. */
+  async itensOrcamentosIntranet(ids: string[]): Promise<Map<string, Array<{ pro_codigo: number; quantidade: number; total: number }>>> {
+    const out = new Map<string, Array<{ pro_codigo: number; quantidade: number; total: number }>>();
+    if (!ids.length) return out;
+    const rows = await this.prisma.ven_orcamento_item.findMany({
+      where: { orcamento_id: { in: ids } },
+      select: { orcamento_id: true, pro_codigo: true, quantidade: true, total: true },
+    });
+    for (const r of rows) {
+      const lista = out.get(r.orcamento_id) ?? [];
+      lista.push({ pro_codigo: r.pro_codigo, quantidade: Number(r.quantidade), total: Number(r.total) });
+      out.set(r.orcamento_id, lista);
+    }
+    return out;
+  }
+
+  /**
+   * Motivo apontado por chave do funil (Celta +, intranet −) dos orçamentos emitidos desde
+   * `desde`: editor (`ven_orcamento.desfecho_motivo`, chave −numero) e fila
+   * (`ven_orcamento_desfecho` sem `descartado_em`). O do editor vence, como no quadro de motivos.
+   */
+  async motivosPorChave(desde: Date): Promise<Map<number, string>> {
+    const [editor, fila] = await Promise.all([
+      this.prisma.ven_orcamento.findMany({
+        where: { desfecho_motivo: { not: null }, created_at: { gte: desde } },
+        select: { numero: true, desfecho_motivo: true },
+      }),
+      this.prisma.ven_orcamento_desfecho.findMany({
+        where: { empresa: 3, descartado_em: null, emissao: { gte: desde } },
+        select: { orcamento: true, motivo: true },
+      }),
+    ]);
+    const out = new Map<number, string>(fila.map((f) => [f.orcamento, f.motivo]));
+    for (const e of editor) out.set(-e.numero, e.desfecho_motivo!);
+    return out;
+  }
+
+  /** Regrava o perfil inteiro: apaga as linhas da empresa 3 e insere o cálculo novo na mesma transação. */
+  async gravarPerfis(linhas: Prisma.ven_cliente_perfil_orcamentoCreateManyInput[]) {
+    return this.prisma.$transaction([
+      this.prisma.ven_cliente_perfil_orcamento.deleteMany({ where: { empresa: 3 } }),
+      this.prisma.ven_cliente_perfil_orcamento.createMany({ data: linhas }),
+    ]);
+  }
+
+  /** Lista do perfil (sem `nao_ganhas` e `grupos`, que só o detalhe usa). */
+  async perfis() {
+    return this.prisma.ven_cliente_perfil_orcamento.findMany({
+      where: { empresa: 3 },
+      select: {
+        cli_codigo: true, cli_nome: true, rep_codigo: true, rep_nome: true, janela_de: true, janela_ate: true,
+        negociacoes: true, ganhas: true, valor_cotado: true, valor_fechado: true, rotulo: true,
+        motivos: true, whatsapp: true, calculado_em: true,
+      },
+    });
+  }
+
+  /** Perfil completo de um cliente (null quando o cálculo não o incluiu). */
+  async perfil(cli_codigo: number) {
+    return this.prisma.ven_cliente_perfil_orcamento.findUnique({
+      where: { empresa_cli_codigo: { empresa: 3, cli_codigo } },
     });
   }
 

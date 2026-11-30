@@ -14,6 +14,7 @@ import {
   veredito,
   resumirAuxiliares,
   resumirMotivosPerda,
+  duasConversoes,
 } from './gestao';
 import { diaDaSemana, somarDias } from './supervisao.indicadores';
 
@@ -247,5 +248,32 @@ describe('resumirMotivosPerda', () => {
 
   it('mês sem motivo apontado devolve placar vazio', () => {
     expect(resumirMotivosPerda([])).toEqual({ quantidade: 0, valor: 0, motivos: [] });
+  });
+});
+
+describe('duasConversoes', () => {
+  it('Sem resposta fica fora dos decididos e dentro do total', () => {
+    const r = duasConversoes([
+      { fechou: true, motivo: null },
+      { fechou: true, motivo: 'CLIENTE_ADIOU' }, // adiou e depois comprou: fechada
+      { fechou: false, motivo: 'PRECO' },
+      { fechou: false, motivo: 'SEM_RESPOSTA' },
+      { fechou: false, motivo: 'SEM_RESPOSTA' },
+      { fechou: false, motivo: null },
+    ]);
+    expect(r).toEqual({
+      negociacoes: 6,
+      fechadas: 2,
+      com_motivo: 1,
+      sem_resposta: 2,
+      sem_apontamento: 1,
+      decididos_pct: 66.7,
+      total_pct: 33.3,
+    });
+  });
+
+  it('denominador zero = null', () => {
+    expect(duasConversoes([])).toMatchObject({ negociacoes: 0, decididos_pct: null, total_pct: null });
+    expect(duasConversoes([{ fechou: false, motivo: 'SEM_RESPOSTA' }])).toMatchObject({ decididos_pct: null, total_pct: 0 });
   });
 });

@@ -750,22 +750,61 @@ export class CarteirizacaoErpRepository {
    * Lê em lotes de 500 números (limite do filtro `em` na erp-firebird-api).
    */
   async itensOrcamentosCelta(nums: number[]): Promise<Map<number, number[]>> {
-    const itens = new Map<number, number[]>();
-    for (let i = 0; i < nums.length; i += 500) {
-      const lote = nums.slice(i, i + 500);
+    const comValor = await this.itensOrcamentosCeltaComValor(nums);
+    return new Map([...comValor].map(([n, itens]) => [n, itens.map((it) => it.pro_codigo)]));
+  }
+
+  /**
+   * Itens de cada orçamento do Celta com quantidade e total da linha (TOTAL de
+   * ORCAMENTOS_ITENS, já com o desconto da linha), sem os itens cancelados — o valor
+   * cotado do perfil do cliente. Lotes de 500 números (limite do filtro `em`).
+   */
+  async itensOrcamentosCeltaComValor(
+    nums: number[],
+  ): Promise<Map<number, Array<{ pro_codigo: number; quantidade: number; total: number }>>> {
+    const itens = new Map<number, Array<{ pro_codigo: number; quantidade: number; total: number }>>();
+    for (let i = 0; i < nums.length; i += LOTE_EM) {
       const r = await this.erp.consultar<Record<string, any>>('orcamentos-itens', {
         empresa: EMPRESA,
-        campos: ['ORCAMENTO', 'PRO_CODIGO', 'CANCELADO'],
-        filtros: [{ campo: 'ORCAMENTO', op: 'em', valor: lote }],
+        campos: ['ORCAMENTO', 'PRO_CODIGO', 'QUANTIDADE', 'TOTAL', 'CANCELADO'],
+        filtros: [{ campo: 'ORCAMENTO', op: 'em', valor: nums.slice(i, i + LOTE_EM) }],
         limite: 20_000,
       });
       for (const it of r) {
         if (String(it.CANCELADO ?? '').trim() === 'S') continue;
         const n = Number(it.ORCAMENTO);
-        (itens.get(n) ?? itens.set(n, []).get(n)!).push(Number(it.PRO_CODIGO));
+        (itens.get(n) ?? itens.set(n, []).get(n)!).push({
+          pro_codigo: Number(it.PRO_CODIGO),
+          quantidade: Number(it.QUANTIDADE ?? 0),
+          total: Number(it.TOTAL ?? 0),
+        });
       }
     }
     return itens;
+  }
+
+  /**
+   * Descrição do grupo do ERP (nível grupo, não subgrupo) de cada produto. O produto
+   * só guarda o subgrupo; o grupo chega pela relação subgrupo → grupo do recurso
+   * `produtos`. Produto sem grupo fica fora do mapa.
+   */
+  async gruposDosProdutos(pros: number[]): Promise<Map<number, string>> {
+    const limpos = [...new Set(pros.map(Number).filter((x) => Number.isInteger(x)))];
+    const grupos = new Map<number, string>();
+    for (let i = 0; i < limpos.length; i += LOTE_EM) {
+      const r = await this.erp.consultar<Record<string, any>>('produtos', {
+        empresa: EMPRESA,
+        campos: ['PRO_CODIGO', { campo: 'grupo.GRP_DESCRICAO', como: 'GRUPO' }],
+        incluir: ['subgrupo', 'grupo'],
+        filtros: [{ campo: 'PRO_CODIGO', op: 'em', valor: limpos.slice(i, i + LOTE_EM) }],
+        limite: 20_000,
+      });
+      for (const p of r) {
+        const grupo = String(p.GRUPO ?? '').trim();
+        if (grupo) grupos.set(Number(p.PRO_CODIGO), grupo);
+      }
+    }
+    return grupos;
   }
 
   /**

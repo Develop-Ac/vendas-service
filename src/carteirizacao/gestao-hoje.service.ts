@@ -83,7 +83,7 @@ export class GestaoHojeService {
       ),
       em_risco: this.emRisco(indicadores, avisos),
       orcamentos: this.orcamentos(avisos),
-      perdidos: this.gestao.motivosPerda(p.hoje.slice(0, 7)).then(resumoPerdidos),
+      perdidos: this.gestao.placarMotivos(p.hoje.slice(0, 7)).then(resumoPerdidos),
       comissao: recebeComissao(u) ? this.comissao() : Promise.resolve(null),
     };
     const nomes = Object.keys(blocos) as Array<keyof typeof blocos>;

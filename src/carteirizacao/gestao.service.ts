@@ -1,7 +1,8 @@
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { CarteirizacaoPrismaRepository } from './carteirizacao.prisma.repository';
 import { CarteirizacaoSqlServerRepository } from './carteirizacao.sqlserver.repository';
-import { REP_DISPONIVEL } from './carteirizacao.service';
+import { CARENCIA_DIAS, CarteirizacaoService, REP_DISPONIVEL } from './carteirizacao.service';
+import { MensagemWhatsapp, nivelWhatsapp } from './evidencia-whatsapp';
 import { analyticsAtacadoGet } from '../common/analytics/analytics-atacado';
 import { degrauMix1 } from '../orcamento/regua';
 import { envNum, Kpi, SupervisaoService } from './supervisao.service';
@@ -19,7 +20,7 @@ import {
 } from './supervisao.indicadores';
 import { mesesAnteriores } from '../orcamento/orcamento.bi.repository';
 import { OrcamentoService } from '../orcamento/orcamento.service';
-import { ehGerenciaVendas } from './papel';
+import { ehGerenciaVendas, ehGestaoVendas } from './papel';
 import { resumirRetornos } from './retorno-venda-perdida';
 import {
   alvoN3,
@@ -35,6 +36,7 @@ import {
   premio,
   resumirAuxiliares,
   resumirMotivosPerda,
+  duasConversoes,
   ritmoNecessario,
   ritmoPrevisao,
   serieAcumulada,
@@ -75,6 +77,7 @@ export class GestaoService {
     private readonly repo: CarteirizacaoPrismaRepository,
     private readonly supervisao: SupervisaoService,
     private readonly orcamento: OrcamentoService,
+    private readonly carteirizacao: CarteirizacaoService,
   ) {}
 
   /**
@@ -533,11 +536,12 @@ export class GestaoService {
   }
 
   /**
-   * Motivos de perda da aba Canal: orçamentos emitidos no mês calendário (o mesmo corte do
-   * funil da foto mensal) com motivo apontado, o placar por motivo e a lista por trás dele.
+   * Motivos de perda: orçamentos emitidos no mês calendário (o mesmo corte do funil da
+   * foto mensal) com motivo apontado, o placar por motivo e a lista por trás dele.
    * "Cliente adiou" com retorno marcado entra: é motivo apontado, mesmo com o orçamento vivo.
+   * Sem checagem de papel: quem chama já é a gestão (tela inicial do gestor).
    */
-  async motivosPerda(mes?: string) {
+  async placarMotivos(mes?: string) {
     if (!mes || !/^\d{4}-(0[1-9]|1[0-2])$/.test(mes)) throw new BadRequestException('Mês inválido (AAAA-MM).');
     const inicio = `${mes}-01`;
     const proximo = new Date(Date.UTC(Number(mes.slice(0, 4)), Number(mes.slice(5)), 1)).toISOString().slice(0, 10);
@@ -546,6 +550,36 @@ export class GestaoService {
       { de: new Date(inicio), ate: new Date(proximo) },
     );
     return { mes, ...resumirMotivosPerda(orcamentos), orcamentos: orcamentos.sort((a, b) => b.total - a.total) };
+  }
+
+  /**
+   * Quadro de motivos da aba Canal (GET gestao/motivos-perda), só para a gestão de vendas:
+   * o placar acima, mais as duas conversões do mês e o nível do WhatsApp de cada
+   * orçamento da lista. As conversões usam a regra de `fechou` do KPI de conversão da
+   * supervisão (venda na carência de CARENCIA_DIAS), só com orçamentos do mês calendário
+   * com a carência já vencida, cruzados com os motivos pela chave do funil (Celta +,
+   * intranet −). ERP fora = `conversao: null`, o quadro segue.
+   */
+  async motivosPerda(mes: string | undefined, usuarioId: string | undefined) {
+    const u = await this.repo.usuarioVendas(usuarioId);
+    if (!u) throw new ForbiddenException('Usuário não identificado: entre de novo na intranet e tente outra vez.');
+    if (!ehGestaoVendas(u)) throw new ForbiddenException('Quadro de motivos só para a supervisão e a gerência do atacado.');
+    const quadro = await this.placarMotivos(mes);
+    const inicio = `${quadro.mes}-01`;
+    const ultimoDia = somarDias(new Date(Date.UTC(Number(inicio.slice(0, 4)), Number(inicio.slice(5, 7)), 1)).toISOString().slice(0, 10), -1);
+    const limite = somarDias(hojeYmd(), -CARENCIA_DIAS);
+    const clis = [...new Set(quadro.orcamentos.map((o) => o.cli_codigo))];
+    const desde = new Date(Math.min(...quadro.orcamentos.map((o) => o.emitido_em.getTime())));
+    const [funil, mensagens] = await Promise.all([
+      this.carteirizacao.orcamentosComFechamento(inicio, ultimoDia < limite ? ultimoDia : limite, CARENCIA_DIAS).catch(() => null),
+      clis.length ? this.repo.mensagensWhatsappDesde(desde, clis) : Promise.resolve(new Map<number, MensagemWhatsapp[]>()),
+    ]);
+    const motivoPorChave = new Map(quadro.orcamentos.map((o) => [o.origem === 'INTRANET' ? -o.numero : o.numero, o.motivo]));
+    return {
+      ...quadro,
+      conversao: funil == null ? null : duasConversoes(funil.map((o) => ({ fechou: o.fechou, motivo: motivoPorChave.get(o.orcamento) ?? null }))),
+      orcamentos: quadro.orcamentos.map((o) => ({ ...o, whatsapp: nivelWhatsapp(mensagens.get(o.cli_codigo) ?? [], o.emitido_em) })),
+    };
   }
 
   /** Quem reapura o fechamento: só a gerência de vendas. Devolve o nome para `fechado_por`. */

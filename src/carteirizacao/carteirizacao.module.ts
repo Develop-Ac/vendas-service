@@ -23,6 +23,8 @@ import { OfertaRepository } from '../oferta/oferta.repository';
 import { GestaoFechamentoScheduler } from './gestao-fechamento.scheduler';
 import { SubstituicaoService } from './substituicao.service';
 import { SubstituicaoScheduler } from './substituicao.scheduler';
+import { PerfilClienteService } from './perfil-cliente.service';
+import { PerfilClienteScheduler } from './perfil-cliente.scheduler';
 import { OrcamentoModule } from '../orcamento/orcamento.module';
 import { MssqlService } from 'src/common/mssql/mssql.service';
  
@@ -50,6 +52,8 @@ import { MssqlService } from 'src/common/mssql/mssql.service';
     GestaoFechamentoScheduler,
     SubstituicaoService,
     SubstituicaoScheduler,
+    PerfilClienteService,
+    PerfilClienteScheduler,
     MssqlService
   ],
   exports: [CarteirizacaoService],

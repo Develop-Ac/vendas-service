@@ -133,4 +133,42 @@ describe('itens dos orçamentos do Celta', () => {
     ]);
     expect([...r]).toEqual([[1, [10]], [2, [12]], [501, [13]]]);
   });
+
+  it('com valor: quantidade e total por item, cancelado fora, mesma leitura em lotes', async () => {
+    const consultar = jest.fn(async (_recurso: string, q: any) =>
+      q.filtros[0].valor[0] === 1
+        ? [
+            { ORCAMENTO: 1, PRO_CODIGO: 10, QUANTIDADE: 2, TOTAL: 150.5, CANCELADO: 'N' },
+            { ORCAMENTO: 1, PRO_CODIGO: 11, QUANTIDADE: 1, TOTAL: 99, CANCELADO: 'S' },
+          ]
+        : [{ ORCAMENTO: 501, PRO_CODIGO: 13, QUANTIDADE: '3', TOTAL: '30', CANCELADO: null }],
+    );
+    const repo = new CarteirizacaoErpRepository({ consultar } as unknown as ErpApiService);
+    const r = await repo.itensOrcamentosCeltaComValor(Array.from({ length: 501 }, (_, i) => i + 1));
+
+    expect(consultar).toHaveBeenCalledTimes(2);
+    expect(consultar.mock.calls[0][1]).toMatchObject({ empresa: 3, campos: expect.arrayContaining(['QUANTIDADE', 'TOTAL']) });
+    expect([...r]).toEqual([
+      [1, [{ pro_codigo: 10, quantidade: 2, total: 150.5 }]],
+      [501, [{ pro_codigo: 13, quantidade: 3, total: 30 }]],
+    ]);
+  });
+});
+
+describe('grupos dos produtos', () => {
+  it('mapeia produto → descrição do grupo, em lotes de 500, sem produto sem grupo', async () => {
+    const consultar = jest.fn(async (_recurso: string, q: any) =>
+      q.filtros[0].valor[0] === 1
+        ? [{ PRO_CODIGO: 1, GRUPO: ' PARA-BRISAS ' }, { PRO_CODIGO: 2, GRUPO: null }]
+        : [{ PRO_CODIGO: 501, GRUPO: 'ACESSORIOS' }],
+    );
+    const repo = new CarteirizacaoErpRepository({ consultar } as unknown as ErpApiService);
+    const r = await repo.gruposDosProdutos([...Array.from({ length: 501 }, (_, i) => i + 1), 1]);
+
+    expect(consultar.mock.calls.map(([recurso, q]) => [recurso, q.empresa, q.filtros[0].valor.length])).toEqual([
+      ['produtos', 3, 500],
+      ['produtos', 3, 1],
+    ]);
+    expect([...r]).toEqual([[1, 'PARA-BRISAS'], [501, 'ACESSORIOS']]);
+  });
 });

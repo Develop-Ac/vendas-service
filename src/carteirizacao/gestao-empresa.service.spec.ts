@@ -44,7 +44,7 @@ describe('GestaoEmpresaService.empresa', () => {
   };
   const mssql = { queryLinhas: jest.fn(respostaBi) };
   // GestaoService real: validarPeriodo e montarPeriodo não usam as dependências.
-  const gestao = new GestaoService({} as never, {} as never, {} as never, {} as never);
+  const gestao = new GestaoService({} as never, {} as never, {} as never, {} as never, {} as never);
   const service = new GestaoEmpresaService(
     repo as unknown as CarteirizacaoPrismaRepository,
     bi as unknown as CarteirizacaoSqlServerRepository,

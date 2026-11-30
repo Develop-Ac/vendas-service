@@ -297,3 +297,25 @@ export function resumirMotivosPerda(orcamentos: Array<Pick<OrcamentoPerdido, 'mo
       .sort((a, b) => b.valor - a.valor),
   };
 }
+
+/**
+ * Duas conversões do mês no quadro de motivos: a dos decididos (fechadas sobre fechadas
+ * + perdidas com motivo, sem "Sem resposta") e a total (fechadas sobre todas as
+ * negociações). "Sem resposta" e sem apontamento só entram no total.
+ */
+export function duasConversoes(negs: Array<{ fechou: boolean; motivo: string | null }>) {
+  const fechadas = negs.filter((n) => n.fechou).length;
+  const abertas = negs.filter((n) => !n.fechou);
+  const sem_resposta = abertas.filter((n) => n.motivo === 'SEM_RESPOSTA').length;
+  const sem_apontamento = abertas.filter((n) => n.motivo == null).length;
+  const com_motivo = abertas.length - sem_resposta - sem_apontamento;
+  return {
+    negociacoes: negs.length,
+    fechadas,
+    com_motivo,
+    sem_resposta,
+    sem_apontamento,
+    decididos_pct: pct(fechadas, fechadas + com_motivo),
+    total_pct: pct(fechadas, negs.length),
+  };
+}

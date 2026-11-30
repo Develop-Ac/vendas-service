@@ -8,7 +8,7 @@ import { somarDias } from './supervisao.indicadores';
 import { OrcamentoService } from '../orcamento/orcamento.service';
 import { FilaService } from './fila.service';
 import { OfertaRepository } from '../oferta/oferta.repository';
-import { chavesProibidas } from './painel-vendedor';
+import { chavesDoPerfil, chavesProibidas } from './painel-vendedor';
 import { cliente } from '../../test/mocks/cliente-carteira';
 
 /** 25 dias úteis seguidos a partir de 26/10 (novembro comissional). */
@@ -69,6 +69,8 @@ describe('PainelVendedorService.painel', () => {
       itens: [{ id: 't1', tipo: 'RESGATE', status: 'ABERTA', cli_codigo: 7, cli_nome: 'C7', fone: '65', curva: 'A', motivo_geracao: 'x', score: 80, margem_custo_pct: 31 }],
       retornos: [{ cli_codigo: 9, cli_nome: 'C9', fone: null, rep_codigo: 1, rep_nome: 'A', prazo_em: '2026-11-12', atrasada: false,
         produtos: [{ id: 'r1', pro_codigo: 55, descricao: 'P55', quantidade_pedida: 2, saldo_na_geracao: 0, custo: 4 }] }],
+      sem_resposta: [{ orcamento: -301, origem: 'INTRANET', numero: 301, intranet_id: 'o301', total: 900, apontado_em: '2026-11-03T12:00:00.000Z',
+        cli_codigo: 6, cli_nome: 'C6', fone: '66', rep_codigo: 1, rep_nome: 'A' }],
     })),
   };
   let fonteIntranet: boolean;
@@ -93,6 +95,7 @@ describe('PainelVendedorService.painel', () => {
     repo as unknown as CarteirizacaoPrismaRepository,
     supervisao as unknown as SupervisaoService,
     orcamento as unknown as OrcamentoService,
+    carteirizacao as unknown as CarteirizacaoService,
   );
   const service = new PainelVendedorService(
     bi as unknown as CarteirizacaoSqlServerRepository,
@@ -142,8 +145,13 @@ describe('PainelVendedorService.painel', () => {
   it('critério 6: nenhuma chave de custo, markup, margem ou lucro na resposta', async () => {
     const r = await service.painel(1);
     expect(chavesProibidas(r)).toEqual([]);
+    expect(chavesDoPerfil(r)).toEqual([]);
     expect(JSON.stringify(r)).not.toContain('piso');
-    expect(r.contatos!.map((c) => [c.tipo, c.cli_codigo])).toEqual([['RESGATE', 7], ['PRODUTO_CHEGOU', 9]]);
+    expect(r.contatos!.map((c) => [c.tipo, c.cli_codigo])).toEqual([['RESGATE', 7], ['PRODUTO_CHEGOU', 9], ['SEM_RESPOSTA', 6]]);
+    expect(r.contatos![2]).toEqual({
+      id: null, tipo: 'SEM_RESPOSTA', status: 'ABERTA', cli_codigo: 6, cli_nome: 'C6', fone: '66', curva: null, motivo_geracao: null,
+      orcamento: { orcamento: -301, origem: 'INTRANET', numero: 301, intranet_id: 'o301', total: 900, apontado_em: '2026-11-03T12:00:00.000Z' },
+    });
     expect(r.retornar!.map((o) => [o.motivo, o.numero])).toEqual([['RETORNO', 101], ['SEM_DESFECHO', 5001]]);
     // Cliente 7 está na fila: conta em risco, mas sai da lista.
     expect(r.carteira!.em_risco).toMatchObject({ total: 2, clientes: [expect.objectContaining({ cli_codigo: 8 })] });

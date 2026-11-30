@@ -102,6 +102,13 @@ describe('desfecho com data de retorno', () => {
     expect(db.atualizar).toHaveBeenLastCalledWith('o1', expect.objectContaining({ desfecho_em: apontado }));
   });
 
+  it('Sem resposta sobre ADIADO grava o desfecho_em do dia do apontamento', async () => {
+    const apontado = new Date('2026-10-01T12:00:00Z');
+    const { service, db } = montar('ADIADO', { retorno_em: '2026-10-30', desfecho_em: apontado, enviado_em: new Date('2026-10-01T12:00:00Z') });
+    await service.desfecho('o1', { resultado: 'PERDIDO', motivo: 'SEM_RESPOSTA' });
+    expect(db.atualizar).toHaveBeenLastCalledWith('o1', expect.objectContaining({ desfecho_em: new Date('2026-10-31T03:00:00Z') }));
+  });
+
   it('ADIADO com itens trocados acima da alçada vai a APROVAÇÃO e avisa a gerência', async () => {
     const { service, db, avisos } = montar('ADIADO', { retorno_em: '2026-11-02', itens: [{ pro_codigo: 1, quantidade: 1, preco_unit: 10 }] });
     Object.assign(service as unknown as Record<string, unknown>, { aplicarAlcada: () => true });
@@ -135,5 +142,28 @@ describe('desfecho com data de retorno', () => {
     const encerrado = await fechar([linha(2, 2, 1)]);
     await expect(encerrado.r).rejects.toThrow();
     expect(encerrado.db.atualizar).not.toHaveBeenCalled();
+  });
+
+  describe('SEM_RESPOSTA: 3 dias do envio', () => {
+    const semResposta = { resultado: 'PERDIDO' as const, motivo: 'SEM_RESPOSTA' };
+    // "hoje" do describe é 30/10 em Cuiabá
+
+    it('enviado ontem recusa com o dia de liberação', async () => {
+      const { service, db } = montar('ENVIADO', { enviado_em: new Date('2026-10-29T15:00:00Z') });
+      await expect(service.desfecho('o1', semResposta)).rejects.toThrow('a partir de 3 dias do envio do orçamento (libera em 01/11)');
+      expect(db.atualizar).not.toHaveBeenCalled();
+    });
+
+    it('enviado há 3 dias aceita', async () => {
+      const { service, db } = montar('ENVIADO', { enviado_em: new Date('2026-10-27T15:00:00Z') });
+      await service.desfecho('o1', semResposta);
+      expect(db.atualizar).toHaveBeenCalledWith('o1', expect.objectContaining({ status: 'PERDIDO', desfecho_motivo: 'SEM_RESPOSTA' }));
+    });
+
+    it('sem envio (RASCUNHO) recusa', async () => {
+      const { service, db } = montar('RASCUNHO', { enviado_em: null });
+      await expect(service.desfecho('o1', semResposta)).rejects.toBeInstanceOf(BadRequestException);
+      expect(db.atualizar).not.toHaveBeenCalled();
+    });
   });
 });
