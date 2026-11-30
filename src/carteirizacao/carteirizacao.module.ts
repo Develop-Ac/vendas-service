@@ -21,6 +21,8 @@ import { GestaoEmpresaService } from './gestao-empresa.service';
 // Só depende do PrismaService global; importar o OfertaModule fecharia um ciclo de módulos.
 import { OfertaRepository } from '../oferta/oferta.repository';
 import { GestaoFechamentoScheduler } from './gestao-fechamento.scheduler';
+import { SubstituicaoService } from './substituicao.service';
+import { SubstituicaoScheduler } from './substituicao.scheduler';
 import { OrcamentoModule } from '../orcamento/orcamento.module';
 import { MssqlService } from 'src/common/mssql/mssql.service';
  
@@ -46,6 +48,8 @@ import { MssqlService } from 'src/common/mssql/mssql.service';
     GestaoEmpresaService,
     OfertaRepository,
     GestaoFechamentoScheduler,
+    SubstituicaoService,
+    SubstituicaoScheduler,
     MssqlService
   ],
   exports: [CarteirizacaoService],

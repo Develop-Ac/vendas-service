@@ -218,15 +218,20 @@ export class CarteirizacaoPrismaRepository {
    * do próprio orçamento. `criado` são instantes; `emissao`, datas (coluna DATE).
    */
   async motivosPerdaEmitidos(criado: { de: Date; ate: Date }, emissao: { de: Date; ate: Date }) {
+    // Substituído não é perda: some do quadro pelas duas origens.
+    const substituidos = await this.chavesSubstituidas();
     const [editor, fila] = await Promise.all([
       this.prisma.ven_orcamento.findMany({
-        where: { desfecho_motivo: { not: null }, created_at: { gte: criado.de, lt: criado.ate } },
+        where: { desfecho_motivo: { not: null }, status: { not: 'SUBSTITUIDO' }, created_at: { gte: criado.de, lt: criado.ate } },
         select: { numero: true, cli_codigo: true, cli_nome: true, rep_codigo: true, rep_nome: true, total: true, desfecho_motivo: true },
       }),
       this.prisma.ven_orcamento_desfecho.findMany({
-        where: { emissao: { gte: emissao.de, lt: emissao.ate } },
+        where: {
+          emissao: { gte: emissao.de, lt: emissao.ate },
+          descartado_em: null,
+        },
         select: { orcamento: true, cli_codigo: true, cli_nome: true, rep_codigo: true, rep_nome: true, total: true, motivo: true },
-      }),
+      }).then((r) => r.filter((f) => !substituidos.has(f.orcamento))),
     ]);
     const daIntranet = fila.filter((f) => f.orcamento < 0).map((f) => -f.orcamento);
     const resolvidos = daIntranet.length
@@ -890,7 +895,7 @@ export class CarteirizacaoPrismaRepository {
    */
   async orcamentosIntranetEmitidos(desde: Date, ate: Date) {
     return this.prisma.ven_orcamento.findMany({
-      where: { status: { not: 'CANCELADO' }, celta_orcamento: null, created_at: { gte: desde, lte: ate } },
+      where: { status: { notIn: ['CANCELADO', 'SUBSTITUIDO'] }, celta_orcamento: null, created_at: { gte: desde, lte: ate } },
       select: {
         id: true,
         numero: true,
@@ -905,6 +910,58 @@ export class CarteirizacaoPrismaRepository {
     });
   }
 
+  /**
+   * Orçamentos da intranet criados (ou levados ao Celta) desde `desde`, em qualquer
+   * status, com os produtos — o universo da rotina que reconhece orçamento substituído.
+   */
+  async orcamentosParaSubstituicao(desde: Date) {
+    return this.prisma.ven_orcamento.findMany({
+      where: { OR: [{ created_at: { gte: desde } }, { celta_importado_em: { gte: desde } }] },
+      select: {
+        id: true,
+        numero: true,
+        celta_orcamento: true,
+        status: true,
+        created_at: true,
+        cli_codigo: true,
+        desfecho_motivo: true,
+        itens: { select: { pro_codigo: true } },
+      },
+    });
+  }
+
+  /** Data do primeiro orçamento da intranet (início do histórico da rotina de substituição). */
+  async primeiroOrcamentoEm(): Promise<Date | null> {
+    const r = await this.prisma.ven_orcamento.aggregate({ _min: { created_at: true } });
+    return r._min.created_at;
+  }
+
+  /** Marcas de substituição gravadas (chave Celta +, intranet −). */
+  async marcasSubstituicao(empresa = 3) {
+    return this.prisma.ven_orcamento_substituido.findMany({
+      where: { empresa },
+      select: { orcamento: true, orcamento_id: true, substituto: true, substituto_id: true, origem: true, status_anterior: true },
+    });
+  }
+
+  /** Ids dos orçamentos da intranet cancelados desde `desde` (cancelar grava updated_at). */
+  async canceladosDesde(desde: Date): Promise<Set<string>> {
+    const rows = await this.prisma.ven_orcamento.findMany({
+      where: { status: 'CANCELADO', updated_at: { gte: desde } },
+      select: { id: true },
+    });
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** Descarta o motivo da fila dos orçamentos que fecharam com nota própria. */
+  async descartarMotivos(chaves: number[]) {
+    if (!chaves.length) return { count: 0 };
+    return this.prisma.ven_orcamento_desfecho.updateMany({
+      where: { orcamento: { in: chaves }, descartado_em: null },
+      data: { descartado_em: new Date() },
+    });
+  }
+
   // ============================================ desfecho do orçamento (fase 1)
   /** Números de orçamento que JÁ têm motivo registrado (para filtrar a fila). */
   async orcamentosComDesfecho(empresa = 3): Promise<Set<number>> {
@@ -913,6 +970,11 @@ export class CarteirizacaoPrismaRepository {
       select: { orcamento: true },
     });
     return new Set(rows.map((r) => r.orcamento));
+  }
+
+  /** Chaves do funil (Celta +, intranet −) marcadas como substituídas: ficam fora dos indicadores. */
+  async chavesSubstituidas(empresa = 3): Promise<Set<number>> {
+    return new Set((await this.marcasSubstituicao(empresa)).map((r) => r.orcamento));
   }
 
   /** Marcar de novo corrige o motivo do mesmo orçamento — nunca duplica. */
@@ -940,19 +1002,22 @@ export class CarteirizacaoPrismaRepository {
 
   /** Contagem por motivo desde um corte — o placar da pesquisa de perda. */
   async resumoMotivosDesde(desde: Date, rep_codigo?: number) {
-    const rows = await this.prisma.ven_orcamento_desfecho.groupBy({
-      by: ['motivo'],
+    const substituidos = await this.chavesSubstituidas();
+    const rows = await this.prisma.ven_orcamento_desfecho.findMany({
       where: {
         created_at: { gte: desde },
+        descartado_em: null,
         ...(rep_codigo != null ? { rep_codigo } : {}),
       },
-      _count: { _all: true },
-      _sum: { total: true },
+      select: { orcamento: true, motivo: true, total: true },
     });
-    return rows.map((r) => ({
-      motivo: r.motivo,
-      quantidade: r._count._all,
-      valor: Number(r._sum.total ?? 0),
-    }));
+    const porMotivo = new Map<string, { motivo: string; quantidade: number; valor: number }>();
+    for (const r of rows) {
+      if (substituidos.has(r.orcamento)) continue;
+      const m = porMotivo.get(r.motivo) ?? porMotivo.set(r.motivo, { motivo: r.motivo, quantidade: 0, valor: 0 }).get(r.motivo)!;
+      m.quantidade++;
+      m.valor += Number(r.total ?? 0);
+    }
+    return [...porMotivo.values()];
   }
 }

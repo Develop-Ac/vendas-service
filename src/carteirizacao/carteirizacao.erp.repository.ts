@@ -132,7 +132,7 @@ export interface OrcamentoIntranet {
 }
 
 /** Dia (aaaa-mm-dd) em America/Cuiaba, UTC−4 — o mesmo dia de negócio do ERP. */
-const diaCuiaba = (d: Date) => new Date(d.getTime() - 4 * 3_600_000).toISOString().slice(0, 10);
+export const diaCuiaba = (d: Date) => new Date(d.getTime() - 4 * 3_600_000).toISOString().slice(0, 10);
 
 /** Boleto do contas a receber, como a API devolve (colunas em maiúsculas). */
 export interface BoletoRow {
@@ -592,6 +592,7 @@ export class CarteirizacaoErpRepository {
     carenciaDias = 3,
     janelaDias = 60,
     intranet: OrcamentoIntranet[] = [],
+    substituidos: Set<number> = new Set(),
   ): Promise<OrcamentoSemDesfecho[]> {
     const hoje = new Date();
     const ymd = (d: Date) => d.toISOString().slice(0, 10);
@@ -600,20 +601,21 @@ export class CarteirizacaoErpRepository {
     const ateEmissao = new Date(hoje);
     ateEmissao.setDate(ateEmissao.getDate() - carenciaDias);
     if (ateEmissao < desde) return [];
-    const todos = await this.orcamentosComFechamento(ymd(desde), ymd(ateEmissao), carenciaDias, intranet);
+    const todos = await this.orcamentosComFechamento(ymd(desde), ymd(ateEmissao), carenciaDias, intranet, substituidos);
     // Mais novo primeiro: o vendedor ainda lembra do orçamento recente — é onde
     // o motivo marcado tem qualidade; o rabo antigo fica para o fim da lista.
     return todos
       .filter((o) => !o.fechou)
-      .map(({ fechou: _f, emissao_ymd: _e, ...o }) => o)
+      .map(({ fechou: _f, emissao_ymd: _e, nota: _n, ...o }) => o)
       .sort((a, b) => b.emissao.getTime() - a.emissao.getTime() || b.total - a.total);
   }
 
   /**
    * Orçamentos do atacado emitidos em [desde, ateEmissao], cada um com `fechou`
-   * = houve venda do mesmo cliente em até `carenciaDias` da emissão. É a base
-   * da fila "sem desfecho" (os que não fecharam) e da conversão na carência da
-   * tela do supervisor (fechados / total) — a mesma inferência nos dois.
+   * = o orçamento virou nota (ORCAMENTOS.NFS ou ORCAMENTOS.CONDICIONAL ->
+   * CONDICIONAIS.NFS) ou houve venda do mesmo cliente em até `carenciaDias` da
+   * emissão. É a base da fila "sem desfecho" (os que não fecharam) e da conversão
+   * na carência da tela do supervisor (fechados / total) — a mesma regra nos dois.
    *
    * `intranet`: orçamentos da intranet que não foram ao Celta, já recortados
    * ao atacado pelo chamador. Passam pela mesma inferência de venda; e o
@@ -625,19 +627,27 @@ export class CarteirizacaoErpRepository {
     ateEmissaoYmd: string,
     carenciaDias = 3,
     intranet: OrcamentoIntranet[] = [],
-  ): Promise<Array<OrcamentoSemDesfecho & { fechou: boolean; emissao_ymd: string }>> {
+    substituidos: Set<number> = new Set(),
+  ): Promise<Array<OrcamentoSemDesfecho & { fechou: boolean; emissao_ymd: string; nota: boolean }>> {
     if (ateEmissaoYmd < desdeYmd) return [];
     const hoje = new Date();
     const ymd = (d: Date) => d.toISOString().slice(0, 10);
-    const [orcs, vendas] = await Promise.all([
+    const campos = ['ORCAMENTO', 'EMISSAO', 'CLI_CODIGO', 'CLI_NOME', 'REP_CODIGO', 'TOTAL', 'NFS'];
+    const lerOrcamentos = (comNota: boolean) =>
       this.erp.consultar<Record<string, any>>('orcamentos', {
         empresa: EMPRESA,
-        campos: ['ORCAMENTO', 'EMISSAO', 'CLI_CODIGO', 'CLI_NOME', 'REP_CODIGO', 'TOTAL'],
+        campos: comNota ? [...campos, { campo: 'condicional.NFS', como: 'NFS_CONDICIONAL' }] : campos,
         filtros: [
           { campo: 'EMISSAO', op: 'entre', valor: [desdeYmd, ateEmissaoYmd] },
           { campo: 'cliente.TABELA_PRECO', op: 'em', valor: TABELAS_ATACADO },
         ],
         limite: 20_000,
+      });
+    const [orcs, vendas, pessoa] = await Promise.all([
+      // Nota do condicional indisponível na API: a lista segue só com a inferência por venda.
+      lerOrcamentos(true).catch((e) => {
+        this.logger.warn(`Nota do condicional indisponível na erp-firebird-api (fechamento só pela venda do cliente): ${(e as Error).message}`);
+        return lerOrcamentos(false);
       }),
       // Pares (cliente, dia) com venda no período — o suficiente para casar a
       // carência de cada orçamento sem trazer nota a nota.
@@ -655,25 +665,27 @@ export class CarteirizacaoErpRepository {
         // do atacado (~369 compradores × poucos dias cada na janela).
         limite: 20_000,
       }),
+      this.pessoas(),
     ]);
 
-    const diasComVenda = new Map<number, string[]>();
+    const diasComVenda = new Map<string | number, string[]>();
     for (const v of vendas) {
-      const cli = Number(v.CLI_CODIGO);
+      const quem = pessoa(Number(v.CLI_CODIGO));
       const dia = String(v.DT_EMISSAO).slice(0, 10);
-      (diasComVenda.get(cli) ?? diasComVenda.set(cli, []).get(cli)!).push(dia);
+      (diasComVenda.get(quem) ?? diasComVenda.set(quem, []).get(quem)!).push(dia);
     }
 
     const vendeuNaCarencia = (cli: number, emissao: string) => {
       const limite = new Date(emissao);
       limite.setDate(limite.getDate() + carenciaDias);
       const limiteYmd = ymd(limite);
-      return (diasComVenda.get(cli) ?? []).some((dia) => dia >= emissao && dia <= limiteYmd);
+      return (diasComVenda.get(pessoa(cli)) ?? []).some((dia) => dia >= emissao && dia <= limiteYmd);
     };
     const diasDesde = (emissao: string) =>
       Math.floor((hoje.getTime() - new Date(emissao).getTime()) / 86_400_000);
 
-    const doCelta = orcs.map((o) => {
+    // Orçamento do Celta marcado como substituído (a marca só existe na intranet) sai do funil.
+    const doCelta = orcs.filter((o) => !substituidos.has(Number(o.ORCAMENTO))).map((o) => {
       const emissao = String(o.EMISSAO).slice(0, 10);
       return {
         orcamento: Number(o.ORCAMENTO),
@@ -687,8 +699,14 @@ export class CarteirizacaoErpRepository {
         rep_codigo: o.REP_CODIGO != null ? Number(o.REP_CODIGO) : null,
         total: Number(o.TOTAL ?? 0),
         dias_desde_emissao: diasDesde(emissao),
-        fechou: vendeuNaCarencia(Number(o.CLI_CODIGO), emissao),
+        // Nota do próprio orçamento (ORCAMENTOS.NFS) ou do condicional aberto a partir
+        // dele = venda fechada, seja qual for o cliente da nota e o prazo — a mesma regra
+        // de OrcamentoErpRepository.nfsDosOrcamentosCelta. Nota cancelada tira a nota,
+        // então nota preenchida é nota válida. Sem ela (orçamento digitado no Celta, venda
+        // sem condicional, orçamento refeito), vale a venda do cliente na carência.
+        fechou: Number(o.NFS) > 0 || Number(o.NFS_CONDICIONAL) > 0 || vendeuNaCarencia(Number(o.CLI_CODIGO), emissao),
         emissao_ymd: emissao,
+        nota: Number(o.NFS) > 0 || Number(o.NFS_CONDICIONAL) > 0,
       };
     });
 
@@ -709,9 +727,45 @@ export class CarteirizacaoErpRepository {
         dias_desde_emissao: diasDesde(emissao),
         fechou: o.status === 'FECHADO' || vendeuNaCarencia(o.cli_codigo, emissao),
         emissao_ymd: emissao,
+        nota: false,
       }));
 
     return [...doCelta, ...daIntranet];
+  }
+
+  /**
+   * Identidade do cliente para casar "o mesmo cliente": o mesmo cliente pode ter
+   * dois cadastros (um no CNPJ, outro no CPF), com documentos diferentes e o mesmo
+   * nome. Por isso vale o nome do cadastro; sem nome, o código. Homônimo conta
+   * como o mesmo cliente.
+   */
+  async pessoas(): Promise<(cli: number) => string | number> {
+    const cadastro = await this.cadastro();
+    const nomes = new Map(cadastro.map((c) => [Number(c.CLI_CODIGO), String(c.CLI_NOME ?? '').trim().toUpperCase()]));
+    return (cli: number) => nomes.get(cli) || cli;
+  }
+
+  /**
+   * Produtos (PRO_CODIGO) de cada orçamento do Celta, sem os itens cancelados.
+   * Lê em lotes de 500 números (limite do filtro `em` na erp-firebird-api).
+   */
+  async itensOrcamentosCelta(nums: number[]): Promise<Map<number, number[]>> {
+    const itens = new Map<number, number[]>();
+    for (let i = 0; i < nums.length; i += 500) {
+      const lote = nums.slice(i, i + 500);
+      const r = await this.erp.consultar<Record<string, any>>('orcamentos-itens', {
+        empresa: EMPRESA,
+        campos: ['ORCAMENTO', 'PRO_CODIGO', 'CANCELADO'],
+        filtros: [{ campo: 'ORCAMENTO', op: 'em', valor: lote }],
+        limite: 20_000,
+      });
+      for (const it of r) {
+        if (String(it.CANCELADO ?? '').trim() === 'S') continue;
+        const n = Number(it.ORCAMENTO);
+        (itens.get(n) ?? itens.set(n, []).get(n)!).push(Number(it.PRO_CODIGO));
+      }
+    }
+    return itens;
   }
 
   /**

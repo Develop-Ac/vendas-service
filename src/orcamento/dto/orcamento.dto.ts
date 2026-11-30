@@ -1,6 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsBoolean,
   IsIn,
@@ -441,4 +442,14 @@ export class RegenerarProdutosDiaDto {
   @IsOptional()
   @IsString()
   gerado_por?: string;
+}
+
+/** Orçamentos da intranet a juntar num orçamento novo (botão Unificar). Quem unifica vem do x-user-id. */
+export class UnificarOrcamentosDto {
+  @ApiProperty({ type: [String], description: 'Ids dos orçamentos (mesmo cliente; rascunho, enviado ou adiado).' })
+  @IsArray()
+  @ArrayMinSize(2)
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  ids: string[];
 }

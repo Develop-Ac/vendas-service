@@ -584,11 +584,12 @@ export class CarteirizacaoService {
   }) {
     const carencia = Math.max(1, Math.min(30, params.carenciaDias ?? CARENCIA_DIAS));
     const janela = Math.max(carencia + 1, Math.min(180, params.janelaDias ?? 60));
-    const [intranet, ativos] = await Promise.all([
+    const [intranet, ativos, substituidos] = await Promise.all([
       this.orcamentosIntranetAtacado(hojeYmd(new Date(Date.now() - janela * 86_400_000)), hojeYmd()),
       this.vendedoresAtivosAtacado(),
+      this.overlay.chavesSubstituidas(),
     ]);
-    let itens = await this.erp.orcamentosSemDesfecho(carencia, janela, intranet);
+    let itens = await this.erp.orcamentosSemDesfecho(carencia, janela, intranet, substituidos);
     // Vendedor que saiu (ou nunca foi do atacado) não responde motivo: fica fora.
     itens = itens.filter((o) => o.rep_codigo != null && ativos.has(o.rep_codigo));
     if (params.rep_codigo != null) {
@@ -654,8 +655,11 @@ export class CarteirizacaoService {
    * tela do supervisor. Um lugar só, para as telas não divergirem.
    */
   async orcamentosComFechamento(desdeYmd: string, ateEmissaoYmd: string, carenciaDias: number) {
-    const intranet = await this.orcamentosIntranetAtacado(desdeYmd, ateEmissaoYmd);
-    return this.erp.orcamentosComFechamento(desdeYmd, ateEmissaoYmd, carenciaDias, intranet);
+    const [intranet, substituidos] = await Promise.all([
+      this.orcamentosIntranetAtacado(desdeYmd, ateEmissaoYmd),
+      this.overlay.chavesSubstituidas(),
+    ]);
+    return this.erp.orcamentosComFechamento(desdeYmd, ateEmissaoYmd, carenciaDias, intranet, substituidos);
   }
 
   /**

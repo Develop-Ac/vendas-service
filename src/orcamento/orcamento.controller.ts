@@ -11,12 +11,14 @@ import {
   Put,
   Query,
   Res,
+  UseGuards,
   UsePipes,
   ValidationPipe,
 } from '@nestjs/common';
 import type { FastifyReply } from 'fastify';
 import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { OrcamentoService } from './orcamento.service';
+import { SoPeloProxy, veioPeloProxy } from '../common/so-pelo-proxy.guard';
 import { ProdutosDiaService } from './produtos-dia.service';
 import {
   AcaoOrcamentoDto,
@@ -30,6 +32,7 @@ import {
   ExcecaoReguaDto,
   SalvarOrcamentoDto,
   TributacaoDto,
+  UnificarOrcamentosDto,
   VendaPerdidaPesquisaDto,
   RegenerarProdutosDiaDto,
 } from './dto/orcamento.dto';
@@ -424,6 +427,16 @@ export class OrcamentoController {
     return this.service.criar(dto);
   }
 
+  @Post('unificar')
+  @UseGuards(SoPeloProxy)
+  @ApiOperation({
+    summary: 'Junta orçamentos do mesmo cliente num orçamento novo (rascunho) e marca os anteriores como SUBSTITUIDO. Quem unifica: x-user-id.',
+    description: 'Produto repetido vira uma linha com quantidade e preço do mais recente (sem somar); cabeçalho do mais recente. Devolve { orcamento, repetidos }.',
+  })
+  unificar(@Body() dto: UnificarOrcamentosDto, @Headers('x-user-id') usuario?: string) {
+    return this.service.unificar(dto.ids, usuario);
+  }
+
   @Post('proposta')
   @ApiOperation({
     summary: 'Proposta SEM salvar: mesmo corpo do POST /orcamento; devolve texto do WhatsApp, PDF (base64) e alçada.',
@@ -623,7 +636,7 @@ export class OrcamentoController {
 
   @Delete(':id')
   @ApiOperation({ summary: 'Cancela o orçamento (não apaga).' })
-  cancelar(@Param('id') id: string) {
-    return this.service.cancelar(id);
+  cancelar(@Param('id') id: string, @Headers('x-user-id') usuario?: string, @Headers('x-app-token') token?: string) {
+    return this.service.cancelar(id, { usuario, proxy: veioPeloProxy(token) });
   }
 }

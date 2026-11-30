@@ -2,9 +2,15 @@ import { ErpApiService } from '../common/erp-api/erp-api.service';
 import { CarteirizacaoErpRepository, OrcamentoIntranet } from './carteirizacao.erp.repository';
 
 /** Orçamentos do Celta + vendas do período, como a erp-firebird-api devolve. */
-function repoCom(orcsCelta: any[], vendas: Array<{ CLI_CODIGO: number; DT_EMISSAO: string }>) {
+function repoCom(
+  orcsCelta: any[],
+  vendas: Array<{ CLI_CODIGO: number; DT_EMISSAO: string }>,
+  clientes: Array<{ CLI_CODIGO: number; CLI_NOME: string | null }> = [],
+) {
   const erp = {
-    consultar: jest.fn(async (recurso: string) => (recurso === 'orcamentos' ? orcsCelta : vendas)),
+    consultar: jest.fn(async (recurso: string) =>
+      recurso === 'orcamentos' ? orcsCelta : recurso === 'clientes' ? clientes : vendas,
+    ),
   };
   return new CarteirizacaoErpRepository(erp as unknown as ErpApiService);
 }
@@ -45,6 +51,36 @@ describe('orçamentos com fechamento: Celta + intranet', () => {
     expect(r.find((o) => o.orcamento === -501)!.fechou).toBe(true); // cliente 8 comprou em 03/10
   });
 
+  it('venda em outro cadastro do mesmo nome fecha o orçamento; homônimo de outro nome não', async () => {
+    const orc = (n: number, cli: number) => ({ ORCAMENTO: n, EMISSAO: '2026-10-01', CLI_CODIGO: cli, CLI_NOME: null, REP_CODIGO: 10, TOTAL: 300 });
+    const r = await repoCom(
+      [orc(1, 49255), orc(2, 7)],
+      [{ CLI_CODIGO: 49320, DT_EMISSAO: '2026-10-03' }],
+      [
+        { CLI_CODIGO: 49255, CLI_NOME: 'EVERALDO SESTREM' },
+        { CLI_CODIGO: 49320, CLI_NOME: ' Everaldo Sestrem ' },
+        { CLI_CODIGO: 7, CLI_NOME: 'OUTRO CLIENTE' },
+      ],
+    ).orcamentosComFechamento('2026-09-25', '2026-10-05', 3);
+    expect(r.map((o) => [o.orcamento, o.fechou])).toEqual([[1, true], [2, false]]);
+  });
+
+  it('condicional do orçamento faturado fecha sem venda do cliente; API sem a nota do condicional cai na venda', async () => {
+    const orc = (n: number, nfs: number | null) => ({ ORCAMENTO: n, EMISSAO: '2026-10-01', CLI_CODIGO: n, CLI_NOME: null, REP_CODIGO: 10, TOTAL: 300, NFS_CONDICIONAL: nfs });
+    const r = await repoCom([orc(1, 586375), orc(2, null)], []).orcamentosComFechamento('2026-09-25', '2026-10-05', 3);
+    expect(r.map((o) => [o.orcamento, o.fechou])).toEqual([[1, true], [2, false]]);
+    expect(r.map((o) => o.nota)).toEqual([true, false]);
+
+    const consultar = jest
+      .fn()
+      .mockRejectedValueOnce(new Error('relação condicional desconhecida'))
+      .mockImplementation(async (recurso: string) =>
+        recurso === 'orcamentos' ? [orc(1, null)] : recurso === 'nf-saida' ? [{ CLI_CODIGO: 1, DT_EMISSAO: '2026-10-02' }] : [],
+      );
+    const semNota = await new CarteirizacaoErpRepository({ consultar } as unknown as ErpApiService).orcamentosComFechamento('2026-09-25', '2026-10-05', 3);
+    expect(semNota.map((o) => o.fechou)).toEqual([true]);
+  });
+
   it('desfecho dado na tela de orçamento vale: FECHADO fechou, PERDIDO já tem motivo', async () => {
     const perdido = new Date('2026-10-04T12:00:00Z');
     const r = await repoCom([], []).orcamentosComFechamento('2026-09-25', '2026-10-05', 7, [
@@ -55,6 +91,15 @@ describe('orçamentos com fechamento: Celta + intranet', () => {
     expect(r.find((o) => o.numero_intranet === 2)).toMatchObject({ fechou: false, motivo_em: perdido });
   });
 
+  it('orçamento do Celta marcado como substituído sai do funil (lista e conversão)', async () => {
+    const orc = (n: number) => ({ ORCAMENTO: n, EMISSAO: '2026-10-01', CLI_CODIGO: n, CLI_NOME: null, REP_CODIGO: 10, TOTAL: 300 });
+    const repo = repoCom([orc(1), orc(2)], []);
+    const r = await repo.orcamentosComFechamento('2026-09-25', '2026-10-05', 3, [], new Set([1]));
+    expect(r.map((o) => o.orcamento)).toEqual([2]);
+    const semDesfecho = await repo.orcamentosSemDesfecho(3, 60, [], new Set([1]));
+    expect(semDesfecho.map((o) => o.orcamento)).toEqual([2]);
+  });
+
   it('o dia do orçamento da intranet é o de Cuiabá e respeita a janela de emissão', async () => {
     const r = await repoCom([], []).orcamentosComFechamento('2026-10-01', '2026-10-05', 7, [
       // 02h UTC de 01/10 ainda é 30/09 em Cuiabá: fora da janela.
@@ -63,5 +108,29 @@ describe('orçamentos com fechamento: Celta + intranet', () => {
       intranet({ numero: 3, created_at: new Date('2026-10-06T12:00:00Z') }),
     ]);
     expect(r.map((o) => o.numero_intranet)).toEqual([2]);
+  });
+});
+
+describe('itens dos orçamentos do Celta', () => {
+  it('agrupa por orçamento, ignora item cancelado e lê em lotes de 500', async () => {
+    const consultar = jest.fn(async (_recurso: string, q: any) =>
+      q.filtros[0].valor[0] === 1
+        ? [
+            { ORCAMENTO: 1, PRO_CODIGO: 10, CANCELADO: 'N' },
+            { ORCAMENTO: 1, PRO_CODIGO: 11, CANCELADO: 'S ' },
+            { ORCAMENTO: 2, PRO_CODIGO: 12, CANCELADO: null },
+          ]
+        : [{ ORCAMENTO: 501, PRO_CODIGO: 13, CANCELADO: 'N' }],
+    );
+    const repo = new CarteirizacaoErpRepository({ consultar } as unknown as ErpApiService);
+    const nums = Array.from({ length: 501 }, (_, i) => i + 1);
+    const r = await repo.itensOrcamentosCelta(nums);
+
+    expect(consultar).toHaveBeenCalledTimes(2);
+    expect(consultar.mock.calls.map(([recurso, q]) => [recurso, q.filtros[0].valor.length])).toEqual([
+      ['orcamentos-itens', 500],
+      ['orcamentos-itens', 1],
+    ]);
+    expect([...r]).toEqual([[1, [10]], [2, [12]], [501, [13]]]);
   });
 });

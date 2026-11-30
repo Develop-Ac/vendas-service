@@ -30,6 +30,18 @@ export type FiltroListaOrcamento = {
   flag?: 'SEM_CELTA' | 'ACIMA_ALCADA' | 'AGUARDANDO' | 'RETORNO_HOJE';
 };
 
+/**
+ * Uma substituição a gravar. Chaves do funil: nº do Celta positivo, nº da intranet negativo.
+ * `orcamento_id` + `status_anterior` existem quando o substituído está na intranet.
+ */
+export type MarcaSubstituido = {
+  orcamento: number;
+  orcamento_id?: string | null;
+  status_anterior?: string | null;
+  substituto: number;
+  substituto_id?: string | null;
+};
+
 const n = (v: unknown): number => (v == null ? 0 : Number(v));
 const nn = (v: unknown): number | null => (v == null ? null : Number(v));
 /** Início e fim (exclusivo) do dia de HOJE em Cuiabá (UTC−4, sem horário de verão), como instantes UTC. */
@@ -790,6 +802,13 @@ export class OrcamentoPrismaRepository {
       comparado: o.comparado ?? null,
       // null = sem divergência detectada · false = divergente aguardando gerência · true = liberado
       liberadogerencia: o.liberadogerencia ?? null,
+      // marca de substituído (ven_orcamento_substituido), preenchida por comMarca; nulos fora do SUBSTITUIDO
+      substituido_por_id: null as string | null,
+      substituido_por_numero: null as number | null,
+      substituido_por_origem: null as 'INTRANET' | 'CELTA' | null,
+      substituido_em: null as Date | null,
+      substituido_origem: null as string | null,
+      status_anterior: null as string | null,
       itens: Array.isArray(o.itens) ? o.itens.map((i: any) => this.mapItem(i)) : undefined,
       ajustes_bolsa: Array.isArray(o.ven_bolsa_ajuste) ? o.ven_bolsa_ajuste.map((a: any) => this.mapAjuste(a)) : undefined,
     };
@@ -846,7 +865,77 @@ export class OrcamentoPrismaRepository {
       }),
     ]);
     const itens = page === 1 ? [...topo, ...rows] : rows;
-    return { total, page, pageSize, itens: itens.map((r) => this.mapOrcamento(r)) };
+    return { total, page, pageSize, itens: await this.comMarca(itens.map((r) => this.mapOrcamento(r))) };
+  }
+
+  /**
+   * Preenche nos SUBSTITUIDO quem os substituiu: nº da intranet quando o substituto existe lá (link),
+   * senão o nº do Celta (chave positiva da marca).
+   */
+  private async comMarca<T extends ReturnType<OrcamentoPrismaRepository['mapOrcamento']>>(orcs: T[]): Promise<T[]> {
+    const ids = orcs.filter((o) => o.status === 'SUBSTITUIDO').map((o) => o.id);
+    if (!ids.length) return orcs;
+    const marcas = await this.prisma.ven_orcamento_substituido.findMany({ where: { orcamento_id: { in: ids } } });
+    const subIds = marcas.map((m) => m.substituto_id).filter((s): s is string => !!s);
+    const subs = subIds.length ? await this.prisma.ven_orcamento.findMany({ where: { id: { in: subIds } }, select: { id: true, numero: true } }) : [];
+    const numPorId = new Map(subs.map((s) => [s.id, s.numero]));
+    const porId = new Map(marcas.map((m) => [m.orcamento_id, m]));
+    for (const o of orcs) {
+      const m = porId.get(o.id);
+      if (!m) continue;
+      const noIntranet = !!m.substituto_id && numPorId.has(m.substituto_id);
+      o.substituido_por_id = noIntranet ? m.substituto_id : null;
+      o.substituido_por_numero = noIntranet ? numPorId.get(m.substituto_id!)! : Math.abs(m.substituto);
+      o.substituido_por_origem = noIntranet ? 'INTRANET' : 'CELTA';
+      o.substituido_em = m.created_at;
+      o.substituido_origem = m.origem;
+      o.status_anterior = m.status_anterior;
+    }
+    return orcs;
+  }
+
+  /**
+   * Marca orçamentos como substituídos numa transação só. O da intranet troca para SUBSTITUIDO apenas se
+   * o status ainda é o lido (mesma guarda de atualizarNoStatus); se algum mudou no meio, nada é gravado.
+   */
+  async marcarSubstituidos(marcas: MarcaSubstituido[], origem: 'BOTAO' | 'ROTINA') {
+    if (!marcas.length) return;
+    await this.prisma.$transaction(async (tx) => {
+      for (const m of marcas) {
+        if (!m.orcamento_id) continue;
+        const { count } = await tx.ven_orcamento.updateMany({
+          where: { id: m.orcamento_id, status: m.status_anterior ?? undefined },
+          data: { status: 'SUBSTITUIDO', updated_at: new Date() },
+        });
+        if (count !== 1) throw new Error(`Orçamento ${m.orcamento_id} mudou de situação; nenhuma substituição gravada.`);
+      }
+      await tx.ven_orcamento_substituido.createMany({
+        data: marcas.map((m) => ({
+          orcamento: m.orcamento,
+          orcamento_id: m.orcamento_id ?? null,
+          substituto: m.substituto,
+          substituto_id: m.substituto_id ?? null,
+          status_anterior: m.status_anterior ?? null,
+          origem,
+        })),
+      });
+    });
+  }
+
+  /** Desfaz marcas: o da intranet volta ao status anterior e a linha da marca sai. Devolve as marcas desfeitas. */
+  async restaurarSubstituidos(where: Prisma.ven_orcamento_substituidoWhereInput) {
+    return this.prisma.$transaction(async (tx) => {
+      const linhas = await tx.ven_orcamento_substituido.findMany({ where });
+      for (const l of linhas) {
+        if (!l.orcamento_id || !l.status_anterior) continue;
+        await tx.ven_orcamento.updateMany({
+          where: { id: l.orcamento_id, status: 'SUBSTITUIDO' },
+          data: { status: l.status_anterior, updated_at: new Date() },
+        });
+      }
+      if (linhas.length) await tx.ven_orcamento_substituido.deleteMany({ where: { id: { in: linhas.map((l) => l.id) } } });
+      return linhas;
+    });
   }
 
   /* ----------------------------------------------- usuários (aprovação no Celta) */
@@ -879,7 +968,15 @@ export class OrcamentoPrismaRepository {
       where: { id },
       include: { itens: { orderBy: { item: 'asc' } }, ven_bolsa_ajuste: { orderBy: { pro_codigo: 'asc' } } },
     });
-    return o ? this.mapOrcamento(o) : null;
+    if (!o) return null;
+    const [mapeado] = await this.comMarca([this.mapOrcamento(o)]);
+    // nºs que este orçamento juntou pelo botão Unificar ([] = não é unificado)
+    const juntou = await this.prisma.ven_orcamento_substituido.findMany({
+      where: { substituto_id: id, origem: 'BOTAO' },
+      select: { orcamento: true },
+      orderBy: { orcamento: 'desc' },
+    });
+    return { ...mapeado, unificado_de: juntou.map((j) => Math.abs(j.orcamento)) };
   }
 
   /** Prévia dos itens (ordem da grade), sem custo, desconto máximo nem preço mínimo. */
@@ -1020,7 +1117,20 @@ export class OrcamentoPrismaRepository {
    */
   async atualizarNoStatus(id: string, status: string, cab: Prisma.ven_orcamentoUncheckedUpdateManyInput) {
     const { count } = await this.prisma.ven_orcamento.updateMany({ where: { id, status }, data: cab });
+    if (count) await this.fixarUnificacao(id, cab);
     return count ? this.obter(id) : null;
+  }
+
+  /**
+   * Unificado enviado ao cliente: a unificação fica definitiva (o cancelamento não devolve mais os
+   * anteriores, mesmo que uma edição o leve de volta a RASCUNHO). Chamado em toda gravação de cabeçalho.
+   */
+  private async fixarUnificacao(id: string, cab: { enviado_em?: unknown }) {
+    if (!(cab.enviado_em instanceof Date)) return;
+    await this.prisma.ven_orcamento_substituido.updateMany({
+      where: { substituto_id: id, origem: 'BOTAO', fixado_em: null },
+      data: { fixado_em: cab.enviado_em },
+    });
   }
 
   /** Regrava cabeçalho e itens (os itens são substituídos por inteiro); `limparAjustes` apaga os ajustes da bolsa junto. */
@@ -1042,6 +1152,7 @@ export class OrcamentoPrismaRepository {
         include: { itens: { orderBy: { item: 'asc' } }, ven_bolsa_ajuste: { orderBy: { pro_codigo: 'asc' } } },
       });
     });
+    await this.fixarUnificacao(id, cab);
     return this.mapOrcamento(o);
   }
 
@@ -1132,6 +1243,7 @@ export class OrcamentoPrismaRepository {
       }),
       this.prisma.ven_orcamento.update({ where: { id: a.orcamento_id }, data: cab }),
     ]);
+    await this.fixarUnificacao(a.orcamento_id, cab);
   }
 
   async apagarAjuste(orcamentoId: string, proCodigo: number) {

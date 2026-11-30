@@ -2272,12 +2272,36 @@ model ven_orcamento_desfecho {
   usuario_nome String?
   created_at   DateTime  @default(now()) @db.Timestamptz(6)
   updated_at   DateTime  @default(now()) @db.Timestamptz(6)
+  /// nota do próprio orçamento saiu depois do motivo: o histórico fica, mas o motivo não conta nas estatísticas
+  descartado_em DateTime? @db.Timestamptz(6)
 
   @@unique([empresa, orcamento], map: "uq_ven_orc_desfecho_orcamento")
   @@index([cli_codigo], map: "idx_ven_orc_desfecho_cli")
   @@index([created_at], map: "idx_ven_orc_desfecho_created")
   @@index([motivo], map: "idx_ven_orc_desfecho_motivo")
   @@index([rep_codigo], map: "idx_ven_orc_desfecho_rep")
+}
+
+/// Orçamento substituído (botão Unificar ou rotina diária). `orcamento` e `substituto` usam a chave do funil:
+/// nº do Celta positivo, nº da intranet negativo (a mesma de ven_orcamento_desfecho). `orcamento_id` e
+/// `substituto_id` só existem quando o orçamento está na intranet. origem = BOTAO | ROTINA.
+model ven_orcamento_substituido {
+  id              String   @id @default(cuid())
+  empresa         Int      @default(3)
+  orcamento       Int
+  orcamento_id    String?
+  substituto      Int
+  substituto_id   String?
+  origem          String
+  /// status da intranet antes de virar SUBSTITUIDO (o desfazer devolve a ele)
+  status_anterior String?
+  /// unificado enviado ao cliente (só BOTAO): a unificação não se desfaz mais ao cancelar
+  fixado_em       DateTime? @db.Timestamptz(6)
+  created_at      DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([empresa, orcamento], map: "uq_ven_orc_substituido_orcamento")
+  @@index([orcamento_id], map: "idx_ven_orc_substituido_orcamento_id")
+  @@index([substituto_id], map: "idx_ven_orc_substituido_substituto_id")
 }
 
 model ven_orcamento_item {

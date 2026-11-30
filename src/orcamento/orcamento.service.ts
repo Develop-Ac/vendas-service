@@ -8,7 +8,8 @@ import { OrcamentoBiRepository, mesComissional, mesesAnteriores } from './orcame
 import { periodoComissional } from '../carteirizacao/supervisao.indicadores';
 import { ehGestaoVendas } from '../carteirizacao/papel';
 import { celulasDoOrcamento, comissaoComOrcamento } from './comissao';
-import { OrcamentoPrismaRepository, GiroItem, FiltroListaOrcamento } from './orcamento.prisma.repository';
+import { erroUnificar, montarUnificado } from './unificar';
+import { OrcamentoPrismaRepository, GiroItem, FiltroListaOrcamento, MarcaSubstituido } from './orcamento.prisma.repository';
 import {
   Avaliacao,
   alcadaDoItem,
@@ -2804,7 +2805,7 @@ export class OrcamentoService {
    * - dentro da alçada do vendedor (sem aprovação) → o usuário INTRANET-ORÇ, exclusivo deste caso;
    * - acima da alçada sem aprovação → a importação para aqui e a gerência aprova.
    */
-  private async comprovanteParaCelta(o: Awaited<ReturnType<OrcamentoService['obter']>>, corpo: ReturnType<typeof corpoParaCelta>) {
+  private async comprovanteParaCelta(o: ReturnType<OrcamentoPrismaRepository['mapOrcamento']>, corpo: ReturnType<typeof corpoParaCelta>) {
     const previa = await this.celta.excedentes(o.empresa, corpo);
     if (!previa.itens.length) return undefined;
     const codigoGestor = o.aprovado_em ? (o.aprovado_codigo ?? Number((await this.db.usuarioPorNome(o.aprovado_por))?.codigo)) : undefined;
@@ -2847,7 +2848,7 @@ export class OrcamentoService {
 
   async desfecho(id: string, dto: DesfechoOrcamentoDto) {
     const o = await this.obter(id);
-    if (['FECHADO', 'PERDIDO', 'CANCELADO'].includes(o.status)) {
+    if (['FECHADO', 'PERDIDO', 'CANCELADO', 'SUBSTITUIDO'].includes(o.status)) {
       throw new BadRequestException(`Orçamento já está ${o.status}.`);
     }
     if (dto.resultado === 'PERDIDO' && !dto.motivo) throw new BadRequestException('Informe o motivo da perda.');
@@ -3131,12 +3132,68 @@ export class OrcamentoService {
     });
   }
 
-  async cancelar(id: string) {
+  /** `quem`: x-user-id e se a chamada veio pelo proxy da intranet (exigidos só para desfazer a unificação). */
+  async cancelar(id: string, quem: { usuario?: string; proxy: boolean } = { proxy: false }) {
     const o = await this.obter(id);
-    if (['FECHADO', 'PERDIDO'].includes(o.status)) throw new BadRequestException(`Orçamento ${o.status} não pode ser cancelado.`);
+    if (['FECHADO', 'PERDIDO', 'SUBSTITUIDO'].includes(o.status)) throw new BadRequestException(`Orçamento ${o.status} não pode ser cancelado.`);
+    // Desfazer a unificação: cancelar o unificado ainda em rascunho e nunca enviado (marca sem fixado_em)
+    // devolve os anteriores ao status de antes. Só o dono do unificado ou a gestão.
+    const desfaz = o.status === 'RASCUNHO' && o.unificado_de.length > 0;
+    if (desfaz) {
+      const u = quem.proxy ? await this.db.usuarioPorRef(quem.usuario) : null;
+      if (!u) throw new ForbiddenException('Usuário não identificado: entre de novo na intranet e tente outra vez.');
+      const dono = (u.vendas_rep_codigo != null && u.vendas_rep_codigo === o.rep_codigo) || o.usuario_id === u.id;
+      if (!dono && !ehGestaoVendas(u)) throw new ForbiddenException('Só quem unificou (ou a gestão) cancela este orçamento.');
+    }
     if (o.status === 'APROVACAO') this.avisos.aprovacaoEncerrada(id);
     if (o.status === 'ADIADO') this.avisos.retornoEncerrado(id);
+    if (desfaz) await this.restaurarSubstituidos({ substituto_id: id, origem: 'BOTAO', fixado_em: null });
     return this.db.atualizar(id, { status: 'CANCELADO', retorno_em: null });
+  }
+
+  /** Marca substituídos (botão Unificar ou rotina) e encerra os avisos de quem saiu de ADIADO ou APROVACAO. */
+  async marcarSubstituidos(marcas: MarcaSubstituido[], origem: 'BOTAO' | 'ROTINA') {
+    await this.db.marcarSubstituidos(marcas, origem);
+    for (const m of marcas) {
+      if (!m.orcamento_id) continue;
+      if (m.status_anterior === 'ADIADO') this.avisos.retornoEncerrado(m.orcamento_id);
+      if (m.status_anterior === 'APROVACAO') this.avisos.aprovacaoEncerrada(m.orcamento_id);
+    }
+  }
+
+  /**
+   * Botão Unificar: cria um orçamento novo (rascunho) com os itens dos escolhidos e marca os
+   * escolhidos como SUBSTITUIDO por ele. O novo passa pelo `criar` (trava, régua, alçada, bolsa,
+   * tributação); aprovação e promoção do portal não são herdadas. Vendedor do novo = quem clicou;
+   * gestor sem código de vendedor fica com o vendedor do orçamento mais recente.
+   */
+  async unificar(ids: string[], usuarioRef: string | undefined) {
+    const u = await this.db.usuarioPorRef(usuarioRef);
+    if (!u) throw new ForbiddenException('Usuário não identificado: entre de novo na intranet e tente outra vez.');
+    const orcs = await Promise.all([...new Set(ids)].map((id) => this.obter(id)));
+    const erro = erroUnificar(orcs, { gestao: ehGestaoVendas(u), rep: u.vendas_rep_codigo });
+    if (erro) throw new BadRequestException(erro);
+    const { cabecalho, itens, repetidos } = montarUnificado(orcs);
+    const recente = orcs.reduce((a, b) => (new Date(b.created_at) > new Date(a.created_at) ? b : a));
+    const rep = u.vendas_rep_codigo ?? recente.rep_codigo;
+    if (rep == null) throw new BadRequestException('Orçamento sem vendedor: não dá para unificar.');
+    const novo = await this.criar({ ...cabecalho, itens, rep_codigo: rep, usuario_id: u.id, usuario_nome: u.nome ?? undefined });
+    try {
+      await this.marcarSubstituidos(
+        orcs.map((o) => ({ orcamento: -o.numero, orcamento_id: o.id, status_anterior: o.status, substituto: -novo.numero, substituto_id: novo.id })),
+        'BOTAO',
+      );
+    } catch {
+      // algum escolhido mudou de status entre a leitura e a marca: o novo não vale
+      await this.db.atualizar(novo.id, { status: 'CANCELADO' });
+      throw new BadRequestException('Um dos orçamentos mudou de situação. Atualize a lista e tente de novo.');
+    }
+    return { orcamento: await this.obter(novo.id), repetidos };
+  }
+
+  /** Desfaz marcas de substituído: o da intranet volta ao status anterior. */
+  restaurarSubstituidos(where: Prisma.ven_orcamento_substituidoWhereInput) {
+    return this.db.restaurarSubstituidos(where);
   }
 
   /**

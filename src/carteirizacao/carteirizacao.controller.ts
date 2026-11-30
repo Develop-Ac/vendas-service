@@ -26,6 +26,7 @@ import { GestaoService } from './gestao.service';
 import { PainelVendedorService } from './painel-vendedor.service';
 import { GestaoHojeService } from './gestao-hoje.service';
 import { GestaoEmpresaService } from './gestao-empresa.service';
+import { SubstituicaoService } from './substituicao.service';
 import {
   AvisarVendedorDto,
   ConfigVendedorDto,
@@ -64,6 +65,7 @@ export class CarteirizacaoController {
     private readonly painelVendedor: PainelVendedorService,
     private readonly gestaoHoje: GestaoHojeService,
     private readonly gerenciaEmpresa: GestaoEmpresaService,
+    private readonly substituicao: SubstituicaoService,
   ) {}
 
   @Get('clientes')
@@ -355,6 +357,13 @@ export class CarteirizacaoController {
   async gestaoReapurar(@Query('ano') ano: string, @Query('mes') mes: string, @Headers('x-user-id') usuario?: string) {
     const por = await this.gestao.gerenteDoFechamento(usuario);
     return this.gestao.fechar(Number(ano), Number(mes), por);
+  }
+
+  /** Reexecuta a reclassificação dos orçamentos substituídos (a mesma da rotina diária). Só gestão (x-user-id). */
+  @Post('orcamentos/substituicao')
+  @UseGuards(SoPeloProxy)
+  orcamentosSubstituicao(@Query('desde') desde?: string, @Headers('x-user-id') usuario?: string) {
+    return this.substituicao.reexecutar(usuario, desde);
   }
 
   // -------------------------------------------------- Fase 2: acompanhamento
