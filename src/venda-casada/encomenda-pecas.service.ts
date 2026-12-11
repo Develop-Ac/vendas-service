@@ -444,6 +444,7 @@ export class EncomendaPecasService {
         carro: dto.carro ?? null,
         ano,
         observacao: dto.observacao ?? null,
+        canal_venda: dto.canal_venda ?? null,
         cliente: toStringOrNull(dto.cliente?.trim()) ?? cliente.CLI_NOME,
         numero: dto.numero ?? null,
         oficina,

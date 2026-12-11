@@ -220,6 +220,11 @@ export class EncomendaPecasController {
         },
         ano: { type: 'integer', description: 'Obrigatório (1900–2100).' },
         observacao: { type: 'string' },
+        canal_venda: {
+          type: 'string',
+          enum: ['varejo', 'atacado', 'atacado_especial'],
+          description: 'Canal de venda escolhido pelo vendedor; aparece na cotação.',
+        },
         cli_codigo: { type: 'integer', description: 'Obrigatório; precisa existir no ERP.' },
         cliente: { type: 'string' },
         numero: { type: 'string' },

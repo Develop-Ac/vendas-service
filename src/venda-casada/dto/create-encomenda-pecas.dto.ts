@@ -7,6 +7,7 @@ import {
   IsArray,
   ArrayNotEmpty,
   IsDefined,
+  IsIn,
   IsNotEmpty,
   IsPositive,
   Max,
@@ -15,6 +16,8 @@ import {
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { VendaCasadaItemDto } from './add-pecas-cotadas.dto';
+import { CANAIS_VENDA } from '../canal-venda';
+import type { CanalVenda } from '../canal-venda';
 
 /**
  * Peça encomendada. A tela só deixa digitar o código; descrição e referência ela
@@ -101,6 +104,16 @@ export class CreateVendaCasadaDto {
   @IsOptional()
   @IsString()
   observacao?: string;
+
+  @ApiProperty({
+    description: 'Canal de venda da encomenda, escolhido pelo vendedor.',
+    required: false,
+    enum: CANAIS_VENDA,
+    example: 'varejo',
+  })
+  @IsOptional()
+  @IsIn(CANAIS_VENDA)
+  canal_venda?: CanalVenda;
 
   @ApiProperty({ description: 'Código do cliente no ERP (precisa existir no ERP)', example: 1234 })
   @IsDefined()

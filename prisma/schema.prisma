@@ -2055,6 +2055,7 @@ model ven_encomenda_pecas {
   carro                                  String?                                  @db.VarChar(255)
   ano                                    Int?
   observacao                             String?
+  canal_venda                            String?                                  @db.VarChar(20)
   cliente                                String?                                  @db.VarChar(255)
   numero                                 String?                                  @db.VarChar(50)
   imagem                                 String?
